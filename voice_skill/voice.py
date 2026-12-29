@@ -1,26 +1,30 @@
 #!/usr/bin/env python3
-"""voice.py — TTS 语音池统一入口（v4,配置外展 + 情绪直连 + 声线克隆版）。
+"""voice.py — 音色（TTS 语音池）统一入口（0.5.0：英文 id + 三模块配置 loader）。
 
-主线：角色 → 小米 MiMo-V2.5-TTS-VoiceClone（广播基准声线，参考音频复刻，1.0x）
-备用：角色 → movedesign（mimo, 旧定制声线）/ edge（zh-CN-XiaoxiaoNeural，微软免费兜底）
+主线：示例 → 小米 MiMo-V2.5-TTS-VoiceClone（广播基准声线，参考音频复刻）
+备用：示例 → mimo（voicedesign 定制声线）/ edge（zh-CN-XiaoxiaoNeural，微软免费兜底）
 
-声线：八档 voice_modes，7 档直接对应情绪 emotion-state.json 的 mood_id（emotion_id 同名直连），
-冷面为手动专用档。不指定 mood 时默认跟随当日情绪状态。
+声线：八档 voice_modes（tender/teasing/sharp/cold/fierce/playful/deep/lazy），
+每档带 emotion_id 与情绪 emotion-state.json 的 mood_id 同名直连。不指定 mood 时默认跟随当日情绪状态。
 
-配置：包内 voice-config.json ← VOICE_HOME/voice-config.json
-      ← Skill 根 config.yaml / config.local.yaml / config.override.yaml（深合并）。
+配置（0.5.0，见 voice_skill/config/loader.py）：
+  config/voice.default.yaml（包内唯一默认真源，schema key 全英文）
+  ← VOICE_HOME/voice-config.json（JSON 覆盖层，兼容旧路径名；须 0.5.0 英文 schema）
+  ← VOICE_HOME/voice.yaml ← ./voice.yaml ← ./voice.local.yaml ← 旧 config*.yaml 覆盖层
+  ← VOICE_CONFIG_PATH（最高显式，JSON/YAML 按后缀，兼容）
+中文只出现在 label / desc / style / notes；旧中文 key 或取值报错并提示新名。
+
 克隆参考音频：VOICE_HOME/refs/…（缺省回退包内 data）。
 
 用法：
   voice.py --text "你好" --role default --out /tmp/out.mp3
-  voice.py --text "你好" --mood 温柔 --out /tmp/out.mp3
-  voice.py --list-providers / --list-moods
+  voice.py --text "你好" --mood tender --out /tmp/out.mp3
+  voice.py --list-providers / --list-moods / --list-presets / --list-styles
 """
 from __future__ import annotations
 
 import argparse
 import base64
-import copy
 import importlib.resources
 import json
 import os
@@ -29,6 +33,9 @@ import subprocess
 import sys
 from pathlib import Path
 
+from .config import load_voice_config
+from .config.loader import OLD_MOOD_KEYS, OLD_ROLE_KEYS
+from .errors import ConfigError
 from .providers import effective_providers, http_synthesize, provider_spec
 
 EDGE_VOICE = "zh-CN-XiaoxiaoNeural"
@@ -78,8 +85,8 @@ def split_tts_text(text: str, max_chars: int = CLONE_SEGMENT_MAX_CHARS) -> list[
 
 
 def skill_root() -> Path | None:
-    """Skill 根（含 SKILL.md）。VOICE_SKILL_ROOT / VOICE_SKILL_ROOT 优先，否则从包目录向上找。"""
-    env = os.environ.get("VOICE_SKILL_ROOT") or os.environ.get("VOICE_SKILL_ROOT")
+    """Skill 根（含 SKILL.md）。ZHIQIU_VOICE_ROOT / VOICE_SKILL_ROOT 优先，否则从包目录向上找。"""
+    env = os.environ.get("ZHIQIU_VOICE_ROOT") or os.environ.get("VOICE_SKILL_ROOT")
     if env:
         return Path(env).expanduser().resolve()
     cur = Path(__file__).resolve().parent
@@ -109,62 +116,14 @@ def _package_file(*parts: str) -> Path:
 
 
 def _config_path() -> Path:
-    """主 JSON：VOICE_CONFIG_PATH > _home()/voice-config.json > package data。"""
+    """兼容符号：显式/legacy 主配置路径；默认真源为包内 config/voice.default.yaml。"""
     env = os.environ.get("VOICE_CONFIG_PATH")
     if env:
         return Path(env).expanduser().resolve()
     home_cfg = _home() / "voice-config.json"
     if home_cfg.exists():
         return home_cfg.resolve()
-    return _package_file("voice-config.json")
-
-
-def _deep_merge(base: dict, overlay: dict) -> dict:
-    out = copy.deepcopy(base) if base else {}
-    for key, val in (overlay or {}).items():
-        if key in out and isinstance(out[key], dict) and isinstance(val, dict):
-            out[key] = _deep_merge(out[key], val)
-        else:
-            out[key] = copy.deepcopy(val)
-    return out
-
-
-def _read_yaml(path: Path) -> dict:
-    if not path.is_file():
-        return {}
-    try:
-        import yaml
-    except ImportError:
-        return {}
-    try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-        return data if isinstance(data, dict) else {}
-    except Exception:
-        return {}
-
-
-def _yaml_overlay_paths() -> list[Path]:
-    """Skill 根（或 VOICE_HOME）下的 yaml 覆盖层。"""
-    bases: list[Path] = []
-    root = skill_root()
-    if root is not None:
-        bases.append(root)
-    home = _home()
-    if home not in bases:
-        bases.append(home)
-    out: list[Path] = []
-    for base in bases:
-        # example 含说明/占位，不当运行时基座（复制为 config.yaml 再用）
-        for name in (
-            "config.yaml",
-            "config.yml",
-            "config.local.yaml",
-            "config.local.yml",
-            "config.override.yaml",
-            "config.override.yml",
-        ):
-            out.append(base / name)
-    return out
+    return _package_file("config", "voice.default.yaml")
 
 
 # 兼容符号：import 时解析一次；运行时 load_config() 每次重新解析（env 可后设）
@@ -172,14 +131,16 @@ CONFIG_PATH = _config_path()
 
 
 def load_config() -> dict:
-    """JSON 主表 + Skill 根 YAML 深合并（example → config → local → override）。"""
-    with open(_config_path(), "r", encoding="utf-8") as f:
-        cfg = json.load(f) or {}
-    if not isinstance(cfg, dict):
-        cfg = {}
-    for path in _yaml_overlay_paths():
-        cfg = _deep_merge(cfg, _read_yaml(path))
-    return cfg
+    """加载 voice 配置：默认 YAML + 用户覆盖 + ${ENV} 展开 + schema 校验（见 config.loader）。"""
+    return load_voice_config()
+
+
+def _reject_old_value(param: str, value: str | None, mapping: dict[str, str]) -> None:
+    """旧中文取值直接报错并提示新英文 id（不保留中文别名）。"""
+    if isinstance(value, str) and value in mapping and mapping[value] != value:
+        raise ConfigError(
+            f"旧中文值 {param}={value} → 0.5.0 起为 {mapping[value]}（中文仅用于 label；请改英文 id）"
+        )
 
 
 def list_providers(cfg: dict) -> None:
@@ -197,7 +158,7 @@ def list_providers(cfg: dict) -> None:
         desc = p.get("desc", "")
         print(f"  {status} [{priority}] {name} — {desc}")
     roles = cfg.get("roles") or {}
-    r = roles.get("default") or next(iter(roles.values()), {})
+    r = roles.get(cfg.get("default_role") or "default") or roles.get("default") or next(iter(roles.values()), {})
     vp = r.get("voice_primary", {})
     vs = r.get("voice_secondary", {})
     print(f"\n默认主线: {vp.get('label', '?')}")
@@ -229,6 +190,7 @@ def pick_mood(cfg: dict, explicit: str | None, auto: bool) -> tuple[str, dict]:
     """解析情绪。explicit 优先；auto 时按时间段加权随机；否则 default。"""
     moods = cfg.get("moods", {})
     if explicit:
+        _reject_old_value("mood", explicit, OLD_MOOD_KEYS)
         if explicit in moods:
             return explicit, moods[explicit]
         print(f"未知情绪 {explicit}，回退 default", file=sys.stderr)
@@ -238,7 +200,9 @@ def pick_mood(cfg: dict, explicit: str | None, auto: bool) -> tuple[str, dict]:
         # 深夜时段（22:00-05:00）偏向深夜/温柔
         hour = _hour_now()
         if 22 <= hour or hour < 5:
-            pool = ["深夜", "温柔", "慵懒"] + [m for m in pool if m not in ("深夜", "温柔", "慵懒")]
+            pool = ["midnight", "tender", "lazy"] + [
+                m for m in pool if m not in ("midnight", "tender", "lazy")
+            ]
         name = random.choice(pool) if pool else "default"
         m = moods.get(name, {})
         print(f"auto-mood 选中: {name} ({m.get('label','')})", file=sys.stderr)
@@ -271,13 +235,13 @@ def mood_from_file(path=None) -> dict | None:
         return None
 
 
-def voice_mode_for_emotion(cfg: dict, hormone_state: dict | None) -> tuple[str, dict] | None:
-    """情绪情绪(mood_id) → voice_modes 档位。
+def voice_mode_for_emotion(cfg: dict, emotion_state: dict | None) -> tuple[str, dict] | None:
+    """情绪状态(mood_id) → voice_modes 档位。
 
-    voice_modes 每档带 emotion_id（tender/teasing/sharp/fierce/playful/deep/lazy），
-    与情绪情绪同名直连，无映射表。找不到 → None。
+    voice_modes 八档各带 emotion_id（tender/teasing/sharp/cold/fierce/playful/deep/lazy），
+    与情绪状态同名直连，无映射表。找不到 → None。
     """
-    mid = (hormone_state or {}).get("mood_id")
+    mid = (emotion_state or {}).get("mood_id")
     if not mid:
         return None
     for name, m in cfg.get("voice_modes", {}).items():
@@ -302,7 +266,7 @@ def _resolve_ref(ref: str) -> Path:
 
 
 def _dotenv_candidates():
-    """MIMO key 的 .env 查找顺序：VOICE_DOTENV → VOICE_HOME → 包目录向上 3 层 → ~/.hermes → 用户级。
+    """MIMO key 的 .env 查找顺序：VOICE_DOTENV → VOICE_HOME → 包目录向上 3 层 → ~/.config/voice-skill → 用户级。
 
     为什么不只认 `VOICE_HOME/.env`：调用方（如宿主仓）通常把密钥放**仓根 `.env`**，
     而本包常被内联到 `vendor/<pkg>/` 这类子目录里——仓根在包目录上方几层，
@@ -318,7 +282,7 @@ def _dotenv_candidates():
             yield here.parents[depth] / ".env"
         except IndexError:
             break
-    yield Path.home() / ".hermes" / ".env"  # legacy-fallback：旧宿主末位兼容
+    yield Path.home() / ".config" / "voice-skill" / ".env"  # legacy-fallback：旧宿主末位兼容
     yield Path.home() / ".config" / "voice-skill" / ".env"
     yield Path.home() / ".config" / "voice-skill" / ".env"  # 旧名兼容
 
@@ -360,9 +324,9 @@ def mimo_tts(text: str, preset: str, out: Path, mood: dict | None = None, cfg: d
     """调用 MiMo TTS provider（scripts/mimo_provider.py 的 MiMoTTSProvider）合成语音。
 
     返回 True 成功，False 失败。声音特色（voice_desc + style voicedesign）读
-    voice-config.json 的 voices。
+    配置的 voices。
     """
-    # 读声线预置（voice-config.json 内嵌 voices，voicedesign 配置）
+    # 读声线预置（配置内嵌 voices，voicedesign 配置）
     voice_desc = None
     style = None
     if cfg:
@@ -691,7 +655,7 @@ def _provider_order(cfg: dict, explicit: str | None) -> list[str | None]:
 
 
 def default_out_path() -> Path:
-    """默认落盘：VOICE_CACHE > VOICE_HOME/out/tts_YYYYMMDD_HHMMSS.mp3（不硬编码 ~/.hermes）。"""
+    """默认落盘：VOICE_CACHE > VOICE_HOME/out/tts_YYYYMMDD_HHMMSS.mp3（不硬编码 ~/.config/voice-skill）。"""
     import datetime
     env_cache = os.environ.get("VOICE_CACHE")
     cache = Path(env_cache).expanduser() if env_cache else _home() / "out"
@@ -735,12 +699,15 @@ def speak(
 ) -> str:
     """合成语音，返回 mp3 路径。
 
-    - provider 缺省：按 voice-config.json active 段（主→备用自动回退）
+    - 取值一律英文 id：role 默认 ``default``；mood 见 ``--list-moods``；旧中文值报错并提示新名
+    - provider 缺省：按配置 active 段（主→备用自动回退）
     - out 缺省：VOICE_CACHE > VOICE_HOME/out/tts_<时间戳>.mp3
     - 全部失败抛 RuntimeError
     """
     if not text or not text.strip():
         raise ValueError("text 不能为空")
+    _reject_old_value("role", role, OLD_ROLE_KEYS)
+    _reject_old_value("mood", mood, OLD_MOOD_KEYS)
     cfg = load_config()
     out_path = Path(out) if out else default_out_path()
     mood_name, mood_cfg = _resolve_speech_mood(cfg, mood, auto_mood)
@@ -918,14 +885,14 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="TTS 语音池")
     parser.add_argument("--text", help="待合成文本")
     parser.add_argument("--text-file", type=Path, help="文本文件路径")
-    parser.add_argument("--role", default="default", help="角色（默认 default，其他角色走内置 TTS）")
+    parser.add_argument("--role", default="default", help="角色英文 id（默认 default；其他角色走内置 TTS）")
     parser.add_argument(
         "--provider",
         help="指定 provider（预制 mimo-clone/mimo/edge，或 config 里 providers_extra 自定义名）",
     )
-    parser.add_argument("--preset", help="指定音色预置（mimo 用）")
+    parser.add_argument("--preset", help="指定音色预置英文 id（如 default / female_scholar）")
     parser.add_argument("--voice", help="直接指定 edge 音色名（如 zh-CN-XiaoyiNeural），覆盖角色映射")
-    parser.add_argument("--mood", help="显式情绪（喜庆/开心/温柔/魅惑/清醒/冷面/热烈/傲娇/疯批/慵懒/严肃/俏皮/深沉/深夜）")
+    parser.add_argument("--mood", help="显式情绪英文 id（default/festive/happy/tender/teasing/sharp/cold/fierce/tsundere/unhinged/lazy/serious/playful/deep/midnight）")
     parser.add_argument("--auto-mood", action="store_true", help="随机情绪（按时间段加权）；不指定时默认跟随当日情绪状态")
     parser.add_argument("--out", type=Path, default=None, help="输出 mp3 路径（缺省 VOICE_HOME/out/tts_<时间戳>.mp3）")
     parser.add_argument("--speed", type=float, default=1.0, help="语速倍率（mimo 主线 ffmpeg 物理提速）")
@@ -936,17 +903,20 @@ def main() -> int:
     parser.add_argument("--list-styles", action="store_true", help="列出克隆声线 8 档情绪文案")
     args = parser.parse_args()
 
-    if args.list_providers:
-        list_providers(load_config())
-        return 0
-    if args.list_presets:
-        list_presets(load_config())
-        return 0
-    if args.list_moods:
-        list_moods(load_config())
-        return 0
-    if args.list_styles:
-        list_styles(load_config())
+    if args.list_providers or args.list_presets or args.list_moods or args.list_styles:
+        try:
+            cfg = load_config()
+        except ConfigError as e:
+            print(str(e), file=sys.stderr)
+            return 2
+        if args.list_providers:
+            list_providers(cfg)
+        elif args.list_presets:
+            list_presets(cfg)
+        elif args.list_moods:
+            list_moods(cfg)
+        else:
+            list_styles(cfg)
         return 0
 
     if args.text_file:

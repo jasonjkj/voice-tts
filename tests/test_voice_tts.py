@@ -29,7 +29,7 @@ from unittest import mock
 import voice_skill.voice as voice_mod
 import voice_skill.speak as speak_mod
 
-# 最小 mock 配置（结构与真实 voice-config.json 一致，仅供测试）
+# 最小 mock 配置（0.5.0 英文 key schema，结构与真实 voice.default.yaml 一致，仅供测试）
 VOICE_CFG = {
     "active": {"mode": "auto", "primary": "mimo-clone", "secondary": "edge"},
     "roles": {
@@ -38,7 +38,7 @@ VOICE_CFG = {
                 "provider": "mimo-clone",
                 "ref": "~/voice-test/refs/example-reference.mp3",
                 "speed": 1.0,
-                "label": "角色·克隆",
+                "label": "示例·克隆",
             },
             "voice_secondary": {
                 "provider": "edge",
@@ -51,10 +51,10 @@ VOICE_CFG = {
     },
     "moods": {
         "default": {"rate": "+0%", "pitch": "+0Hz", "label": "原味"},
-        "温柔": {"rate": "+0%", "pitch": "+5Hz", "label": "温柔"},
+        "tender": {"rate": "+0%", "pitch": "+5Hz", "label": "温柔"},
     },
-    "voice_modes": {"温柔": {"mood": "温柔", "label": "🌙 温柔"}},
-    "clone_styles": {"温柔": "请用温柔柔和的语气朗读，轻声细语。"},
+    "voice_modes": {"tender": {"mood": "tender", "label": "🌙 温柔"}},
+    "clone_styles": {"tender": "请用温柔柔和的语气朗读，轻声细语。"},
 }
 
 FAKE_WAV = b"RIFFfakewavdata"  # base64 解码后的假 wav 字节
@@ -131,7 +131,7 @@ class TestMimoCloneTts(unittest.TestCase):
         self.ref.write_bytes(b"FAKEREF" * 64)
         self.out = self.tmp / "out.mp3"
         # 真实契约：_load_mimo_key() 有 key 时 os.environ["MIMO_API_KEY"] 必已设置。
-        # 用 patch.dict 注入 env 走真实 _load_mimo_key 读取路径（不触 ~/.hermes/.env）。
+        # 用 patch.dict 注入 env 走真实 _load_mimo_key 读取路径（不触 ~/.config/voice-skill/.env）。
         self._env_patch = mock.patch.dict(os.environ, {"MIMO_API_KEY": "sk-test"})
         self._env_patch.start()
         self.addCleanup(self._env_patch.stop)
@@ -377,10 +377,10 @@ class TestSpeakMimoClone(unittest.TestCase):
     def test_normal_path_calls_tts_and_speedup(self):
         ref = str(self.tmp / "ref.mp3")
         Path(ref).write_bytes(b"R")
-        cfg = {"clone_styles": {"温柔": "温柔文案"}}
+        cfg = {"clone_styles": {"tender": "温柔文案"}}
         with mock.patch.object(voice_mod, "mimo_clone_tts", return_value=True) as mc, \
                 mock.patch.object(voice_mod, "ffmpeg_speedup", return_value=True) as sp:
-            ok = voice_mod._speak_mimo_clone("你好", self.out, 1.0, self._role_cfg(ref=ref), cfg, mood_name="温柔")
+            ok = voice_mod._speak_mimo_clone("你好", self.out, 1.0, self._role_cfg(ref=ref), cfg, mood_name="tender")
         self.assertTrue(ok)
         mc.assert_called_once_with("你好", Path(ref), self.out, "温柔文案")
         sp.assert_called_once_with(self.out, 1.3)  # 角色配置 speed 优先
@@ -388,10 +388,10 @@ class TestSpeakMimoClone(unittest.TestCase):
     def test_style_text_appended_to_clone_style(self):
         ref = str(self.tmp / "ref.mp3")
         Path(ref).write_bytes(b"R")
-        cfg = {"clone_styles": {"温柔": "温柔文案"}}
+        cfg = {"clone_styles": {"tender": "温柔文案"}}
         with mock.patch.object(voice_mod, "mimo_clone_tts", return_value=True) as mc, \
                 mock.patch.object(voice_mod, "ffmpeg_speedup", return_value=True):
-            ok = voice_mod._speak_mimo_clone("你好", self.out, 1.0, self._role_cfg(ref=ref), cfg, mood_name="温柔", style_text="语速再慢一点")
+            ok = voice_mod._speak_mimo_clone("你好", self.out, 1.0, self._role_cfg(ref=ref), cfg, mood_name="tender", style_text="语速再慢一点")
         self.assertTrue(ok)
         mc.assert_called_once_with("你好", Path(ref), self.out, "温柔文案\n语速再慢一点")
 
@@ -440,31 +440,39 @@ class TestSpeakCli(unittest.TestCase):
         return rc, buf.getvalue()
 
     def test_unknown_voice_mode_returns_2(self):
-        rc, err = self._run_main(["speak.py", "--text", "你好", "--voice-mode", "不存在"])
+        rc, err = self._run_main(["speak.py", "--text", "你好", "--voice-mode", "nope"])
         self.assertEqual(rc, 2)
         self.assertIn("未知声线", err)
         self.assertIsNone(self.called_argv)  # 未透传到 voice.main
 
+    def test_old_chinese_voice_mode_rejected_with_hint(self):
+        rc, err = self._run_main(["speak.py", "--text", "你好", "--voice-mode", "温柔"])
+        self.assertEqual(rc, 2)
+        self.assertIn("温柔", err)
+        self.assertIn("0.5.0", err)
+        self.assertIn("tender", err)
+        self.assertIsNone(self.called_argv)
+
     def test_voice_mode_conflicts_with_mood(self):
-        rc, err = self._run_main(["speak.py", "--text", "你好", "--voice-mode", "温柔", "--mood", "冷面"])
+        rc, err = self._run_main(["speak.py", "--text", "你好", "--voice-mode", "tender", "--mood", "cold"])
         self.assertEqual(rc, 2)
         self.assertIn("二选一", err)
 
     def test_voice_mode_conflicts_with_mood_equals_form(self):
-        rc, err = self._run_main(["speak.py", "--text", "你好", "--voice-mode", "温柔", "--mood=冷面"])
+        rc, err = self._run_main(["speak.py", "--text", "你好", "--voice-mode", "tender", "--mood=cold"])
         self.assertEqual(rc, 2)
         self.assertIn("二选一", err)
 
     def test_voice_mode_translates_to_mood(self):
-        rc, _ = self._run_main(["speak.py", "--text", "你好", "--voice-mode", "温柔"])
+        rc, _ = self._run_main(["speak.py", "--text", "你好", "--voice-mode", "tender"])
         self.assertEqual(rc, 0)
-        self.assertEqual(self.called_argv[1:], ["--text", "你好", "--mood", "温柔"])
+        self.assertEqual(self.called_argv[1:], ["--text", "你好", "--mood", "tender"])
         self.assertNotIn("--voice-mode", self.called_argv)
 
     def test_auto_mood_removed_when_voice_mode(self):
-        rc, _ = self._run_main(["speak.py", "--text", "你好", "--voice-mode", "温柔", "--auto-mood"])
+        rc, _ = self._run_main(["speak.py", "--text", "你好", "--voice-mode", "tender", "--auto-mood"])
         self.assertEqual(rc, 0)
-        self.assertEqual(self.called_argv[1:], ["--text", "你好", "--mood", "温柔"])
+        self.assertEqual(self.called_argv[1:], ["--text", "你好", "--mood", "tender"])
         self.assertNotIn("--auto-mood", self.called_argv)
 
     def test_style_appended_without_voice_mode(self):
@@ -473,9 +481,9 @@ class TestSpeakCli(unittest.TestCase):
         self.assertEqual(self.called_argv[1:], ["--text", "你好", "--style", "语速慢一点"])
 
     def test_style_appended_with_voice_mode(self):
-        rc, _ = self._run_main(["speak.py", "--text", "你好", "--voice-mode", "温柔", "--style", "语速慢一点"])
+        rc, _ = self._run_main(["speak.py", "--text", "你好", "--voice-mode", "tender", "--style", "语速慢一点"])
         self.assertEqual(rc, 0)
-        self.assertEqual(self.called_argv[1:], ["--text", "你好", "--mood", "温柔", "--style", "语速慢一点"])
+        self.assertEqual(self.called_argv[1:], ["--text", "你好", "--mood", "tender", "--style", "语速慢一点"])
 
 
 class TestSpeakMain(unittest.TestCase):
@@ -499,18 +507,18 @@ class TestSpeakMain(unittest.TestCase):
     def test_fallback_mimo_clone_then_edge(self):
         with mock.patch.object(voice_mod, "_speak_mimo_clone", return_value=False) as m1, \
                 mock.patch.object(voice_mod, "_speak_edge", return_value=True) as m2:
-            path = voice_mod.speak("你好", mood="温柔", out=self.out)
+            path = voice_mod.speak("你好", mood="tender", out=self.out)
         self.assertEqual(path, str(self.out))
         m1.assert_called_once()
         m2.assert_called_once()  # 只有 mimo-clone 失败才会轮到 edge
         # 传给 _speak_mimo_clone 的参数契约（text, out, speed, role_cfg, cfg, mood_name, style）
         self.assertEqual(m1.call_args.args[:3], ("你好", Path(self.out), 1.0))
-        self.assertEqual(m1.call_args.args[5], "温柔")
+        self.assertEqual(m1.call_args.args[5], "tender")
 
     def test_explicit_provider_uses_only_it(self):
         with mock.patch.object(voice_mod, "_speak_mimo_clone", return_value=True) as m1, \
                 mock.patch.object(voice_mod, "_speak_edge", return_value=True) as m2:
-            path = voice_mod.speak("你好", provider="mimo-clone", mood="温柔", out=self.out)
+            path = voice_mod.speak("你好", provider="mimo-clone", mood="tender", out=self.out)
         self.assertEqual(path, str(self.out))
         m1.assert_called_once()
         m2.assert_not_called()
@@ -519,12 +527,22 @@ class TestSpeakMain(unittest.TestCase):
         with mock.patch.object(voice_mod, "_speak_mimo_clone", return_value=False), \
                 mock.patch.object(voice_mod, "_speak_edge", return_value=False):
             with self.assertRaises(RuntimeError) as ctx:
-                voice_mod.speak("你好", mood="温柔", out=self.out)
+                voice_mod.speak("你好", mood="tender", out=self.out)
         self.assertIn("mimo-clone", str(ctx.exception))
 
     def test_unknown_provider_raises_runtimeerror(self):
         with self.assertRaises(RuntimeError):
-            voice_mod.speak("你好", provider="nope", mood="温柔", out=self.out)
+            voice_mod.speak("你好", provider="nope", mood="tender", out=self.out)
+
+    def test_old_chinese_role_and_mood_rejected_with_hint(self):
+        from voice_skill.errors import ConfigError
+
+        with self.assertRaises(ConfigError) as ctx:
+            voice_mod.speak("你好", role="示例", out=self.out)
+        self.assertIn("default", str(ctx.exception))
+        with self.assertRaises(ConfigError) as ctx:
+            voice_mod.speak("你好", mood="温柔", out=self.out)
+        self.assertIn("tender", str(ctx.exception))
 
 
 class TestListProviders(unittest.TestCase):

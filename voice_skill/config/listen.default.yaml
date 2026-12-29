@@ -1,0 +1,116 @@
+# voice-skill 0.5.0 · 听模块默认配置（包内只读，唯一默认真源）
+#
+# 覆盖链（低 → 高）：
+#   config/listen.default.yaml
+#   → $VOICE_HOME/listen.yaml → ./listen.yaml → ./listen.local.yaml
+#   → ZHIQIU_VOICE_LISTEN_CONFIG（显式文件）→ 显式传入的 config
+#
+# 说明：
+# - 默认值逐字段照搬 host-app 现网（vad / asr / barge 段）。
+# - 密钥一律 ${ENV} 占位；`${VAR:-}` 表示缺省为空（不阻塞配置加载，用到该 provider 时 fail-closed）。
+# - 本地模型路径留空由用户配置（包内不带任何机器私有路径）。
+# - 块开关：顶层 `enabled`、`echo.enabled`、`barge.enabled`、`asr.context_bias.enabled`；
+#   关掉的能力不初始化、不加载重依赖、不校验对应 ${ENV}。
+enabled: true
+vad:
+  provider: energy
+  providers:
+    energy:
+      frame_ms: 20
+      preroll_ms: 300            # 预卷，防切掉句首
+      min_speech_ms: 240         # 连续有声 240ms 才判 start
+      guard_min_speech_ms: 350   # AI 说话期：持续有声 350ms 才认
+      silence_ms: 800            # 静音判 end
+      endpoint_min_ms: 500       # 判停双窗下限
+      endpoint_max_ms: 3000      # 判停双窗上限（兜底收句）
+      max_utterance_s: 12        # 超长段几乎必是噪声
+      thr_idle: 0.0035           # 空闲底噪阈值
+      thr_barge_guard: 0.008     # AI 说话期抬高阈值（防外放自激）
+      noise_ema: {up: 0.02, down: 0.98, cap: 0.05}
+    silero:
+      enabled: false             # 预留位
+asr:
+  provider: volc-plan-asr
+  warmup_on_boot: true           # 宿主语义：本包不读取；宿主启动时可按需调 AsrEngine.warmup()
+  context_bias:                  # 受控上下文偏置：feed 最近历史 / 热词
+    enabled: true
+    max_msgs: 4
+    max_chars: 200
+    context_max_chars: 100
+    words_enabled: true
+    word_dir: asr/hotwords       # 相对路径按 cwd → VOICE_HOME → 包内 listen/ 解析
+    hotwords: []
+  providers:
+    faster-whisper:
+      label: Whisper
+      tier: local
+      desc: 自建服务，准确优先，离线不联网，出字偏慢。
+      model: small
+      model_dir: ""              # 用户配置：完整本地模型目录
+      device: cpu
+      compute_type: int8
+      hf_endpoint: https://hf-mirror.com
+      local_files_only: true
+      language: zh
+      beam_size: 1
+      vad_filter: true
+      no_speech_threshold: 0.6
+      executor: thread
+      min_audio_s: 0.2
+      min_chars: 1
+      min_avg_logprob: -0.65
+    sensevoice:
+      label: SenseVoice
+      tier: local
+      desc: 自建服务，出字最快，离线不联网。
+      model: ""                  # 用户配置：sense-voice onnx 模型路径
+      tokens: ""                 # 用户配置：tokens.txt 路径
+      num_threads: 4
+      use_itn: true
+      language: zh
+      min_audio_s: 0.2
+      min_chars: 1
+    volc-plan-asr:
+      label: 火山流式识别
+      tier: paid
+      desc: 边说边出字，标点最准，按套餐计费。
+      enabled: true
+      stream: auto               # auto | on | off（兼容 true/false）
+      endpoint: wss://openspeech.bytedance.com/api/v3/plan/sauc/bigmodel_nostream
+      stream_endpoint: wss://openspeech.bytedance.com/api/v3/plan/sauc/bigmodel_async
+      api_key: ${ARK_AGENTPLAN_API_KEY:-}
+      resource_id: volc.seedasr.sauc.duration
+      language: zh-CN
+      model_name: bigmodel
+      timeout_s: 20
+      min_audio_s: 0.2
+      min_chars: 1
+    x-asr:
+      label: X-ASR 本地流式
+      tier: local
+      desc: 本地混读流式识别，中英混杂好，离线不联网。
+      enabled: true
+      stream: auto
+      model_dir: ""              # 用户配置：本地模型目录
+      num_threads: 4
+      min_audio_s: 0.2
+      min_chars: 1
+    fake:
+      text: 测试识别
+echo:
+  enabled: true
+  audio:
+    provider: none               # 音频域 AEC 槽：none | pkg.mod:Class
+  text:
+    provider: text               # 文本回声闸槽：text | pkg.mod:Class
+    min_chars: 4
+    recent_sentences: 2
+barge:
+  enabled: true
+  provider: builtin              # builtin | pkg.mod:Class
+  mode: auto                     # 宿主语义（host-app session 层读取；本包不读取）；auto | keyword | off
+  keywords: [打断, 停下, 停一下, 别说了, 闭嘴, 暂停, stop, cancel]
+  min_audio_s: 0.3
+  min_voice_ms: 500
+  min_text_chars: 2
+hooks: {}

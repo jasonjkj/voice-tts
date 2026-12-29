@@ -4,19 +4,33 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "voice-skill"
-version = "0.3.1"
-description = "语音合成（八声线 TTS，MiMo 克隆 + edge 兜底；可配置扩展 provider）"
+version = "0.5.0"
+description = "语音：听（VAD / ASR / 回声 / 打断）、通用流式说（tts 编排）、音色（八声线 TTS，MiMo 克隆 + edge 兜底），按 extras 选装"
 requires-python = ">=3.10"
-dependencies = ["openai", "edge-tts"]
+# 0.5.0：base 只留 YAML 解析（三模块配置默认 YAML）；各模块依赖按 extras 选装
+dependencies = ["PyYAML>=6"]
+
+[project.optional-dependencies]
+# 音色（voice.py / speak.py / voice-bff）：openai(MiMo 克隆) + edge-tts(兜底)
+speak = ["openai", "edge-tts"]
+# 通用流式说（tts 编排 + providers）：aiohttp(云端) + edge-tts(edge-direct)
+tts = ["aiohttp>=3.9", "edge-tts"]
+# 听侧基础：VAD + 音频帧（numpy）+ 火山云 ASR（aiohttp）
+listen = ["numpy>=1.24", "aiohttp>=3.9"]
+# 听侧本地模型 provider（SenseVoice 整句 / X-ASR 流式）需要 sherpa-onnx
+listen-local = ["numpy>=1.24", "sherpa-onnx>=2.0.1"]
+# 预留：faster-whisper provider 尚未纳入 0.5.0（计划 0.6+）
+asr-whisper = ["faster-whisper"]
+# 展平写法（兼容旧 pip，避免自引用 extras）；= 三模块全部（含 sherpa-onnx）
+all = ["numpy>=1.24", "aiohttp>=3.9", "sherpa-onnx>=2.0.1", "openai", "edge-tts"]
 
 [project.scripts]
 voice-bff = "voice_skill.speak:main"
 
-[tool.setuptools]
-packages = [
-    "voice_skill",
-    "voice_skill.providers",
-]
+[tool.setuptools.packages.find]
+include = ["voice_skill*"]
+exclude = ["tests*"]
 
 [tool.setuptools.package-data]
-voice_skill = ["refs/*.mp3", "voice-config.json", "voice-modes.md"]
+voice_skill = ["refs/*.mp3", "config/*.yaml"]
+"voice_skill.listen.asr" = ["hotwords/*.txt"]

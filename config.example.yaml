@@ -1,15 +1,17 @@
-# voice-skill 配置覆盖样例 —— 复制为 config.yaml / config.override.yaml。
-# 主表仍是 voice-config.json（包内或 VOICE_HOME）；本文件深合并盖上，只写要改的键。
+# voice-skill 配置覆盖样例（0.5.0 · 三模块三配置）。
 #
-# 分层（低→高）：
-#   包内 voice-config.json
-#   → VOICE_HOME/voice-config.json（若有）
-#   → config.yaml → config.local.yaml → config.override.yaml
+# 真源默认值在包内 voice_skill/config/{listen,tts,voice}.default.yaml（只读）。
+# 本文件是旧 voice 覆盖层样例：复制为 config.yaml / config.local.yaml / config.override.yaml
+# 放在 VOICE_HOME 或 skill_root 下，只写要改的键（dict 深合并、list 整表替换）。
+# 新写法推荐：$VOICE_HOME/voice.yaml、./voice.yaml、./voice.local.yaml，
+# 或显式 ZHIQIU_VOICE_TTS_CONFIG / ZHIQIU_VOICE_LISTEN_CONFIG。
 #
-# 单独跑：scripts/enter.py 会 setdefault VOICE_SKILL_ROOT=本仓。
-# PyYAML 可选；未安装则跳过 YAML 层，仍可用 JSON + env。
+# JSON 覆盖层（兼容旧路径名，优先级高于 voice.default.yaml、低于 voice.yaml）：
+#   VOICE_HOME/voice-config.json（须 0.5.0 英文 schema；包内不再分发旧 voice-config.json）
+#
+# schema key 全英文 id：旧中文 key（role/mood/voice-mode/预置名等）会直接报错并提示新名。
 
-# 例：强制走 edge 兜底
+# 例：强制走 edge 兜底（voice 模块，provider 名保持 edge）
 # active:
 #   primary: edge
 #   fallback: []
@@ -28,7 +30,7 @@
 #     type: http
 #     priority: 10
 #     status: standby
-#     desc: "火山/年轻女声等通用 HTTP TTS（按厂商改 url/headers/body）"
+#     desc: "火山等通用 HTTP TTS（按厂商改 url/headers/body）"
 #     env_key: VOLC_TTS_TOKEN
 #     http:
 #       url: "https://openspeech.bytedance.com/api/v3/plan/tts/unidirectional"
@@ -44,8 +46,8 @@
 #       # response_json_path: data.audio   # response=base64 时用
 #
 # roles:
-#   default:
+#   default:                       # 0.5.0：role id 英文小写（旧中文会报错）
 #     voice_primary:
 #       provider: volc-http
 #       voice: "zh_female_xxx"
-#       label: "年轻女声通用声线"
+#       label: "通用声线"

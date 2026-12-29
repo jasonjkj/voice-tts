@@ -18,8 +18,10 @@ def test_baseline_is_package_data():
 
 
 def test_default_config_is_package_data():
-    p = res.files("voice_skill") / "voice-config.json"
+    p = res.files("voice_skill") / "config" / "voice.default.yaml"
     assert p.is_file()
+    # 旧中文 schema 的 voice-config.json 不再随包分发（兼容输入走 $VOICE_HOME，须 0.5.0 英文 schema）
+    assert not (res.files("voice_skill") / "voice-config.json").is_file()
 
 
 def test_console_entry_exists():

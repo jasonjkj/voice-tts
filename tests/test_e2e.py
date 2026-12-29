@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""端到端黑盒 e2e 测试（子进程调用 CLI 入口，不触网、不碰 ~/.hermes）。
+"""端到端黑盒 e2e 测试（子进程调用 CLI 入口，不触网、不碰 ~/.config/voice-skill）。
 
 覆盖范围（真实 CLI 子进程；BFF 入口 `python3 -m voice_skill.speak ...` +
 引擎直入口 `python3 -m voice_skill.voice ...`）：
@@ -15,7 +15,7 @@
 6. 真合成（需 MIMO_API_KEY + 网络 + 显式开关）：默认 skipif 跳过并注明原因。
 
 隔离：每测用 tmp_path fixture；子进程 env 全量重建（HOME 指向 tmp，杜绝读到真实
-~/.hermes/.env），VOICE_HOME 指向 tmp，绝不写入用户环境。
+~/.config/voice-skill/.env），VOICE_HOME 指向 tmp，绝不写入用户环境。
 
 运行：python3 -m pytest tests/ -q
 """
@@ -81,7 +81,10 @@ def _run_engine(args, env) -> subprocess.CompletedProcess:
 def _marker_config(tag: str) -> dict:
     return {
         "active": {"mode": "primary", "primary": f"{tag}-p", "secondary": f"{tag}-s"},
-        "providers": [{"name": f"{tag}-p", "priority": 0, "status": "active", "desc": tag}],
+        "providers": [
+            {"name": f"{tag}-p", "priority": 0, "status": "active", "desc": tag},
+            {"name": f"{tag}-s", "priority": 1, "status": "standby", "desc": f"{tag}-s"},
+        ],
         "roles": {
             "default": {
                 "voice_primary": {"label": f"{tag}-主"},
@@ -123,12 +126,14 @@ def test_e2e_list_moods(tmp_path):
 def test_e2e_list_presets(tmp_path):
     r = _run(["--list-presets"], _base_env(tmp_path))
     assert r.returncode == 0, r.stderr
-    assert "口播女声" in r.stdout
+    assert "female_neutral_anchor" in r.stdout
+    assert "女性中性·短视频口播（默认）" in r.stdout
 
 
 def test_e2e_list_styles(tmp_path):
     r = _run(["--list-styles"], _base_env(tmp_path))
     assert r.returncode == 0, r.stderr
+    assert "tender" in r.stdout
     assert "温柔" in r.stdout
     assert "轻声细语" in r.stdout
 
@@ -224,6 +229,20 @@ def test_e2e_unknown_voice_mode_returns_2(tmp_path):
     assert "未知声线" in r.stderr
 
 
+def test_e2e_old_chinese_voice_mode_returns_2_with_hint(tmp_path):
+    r = _run(["--text", "你好", "--voice-mode", "温柔"], _base_env(tmp_path))
+    assert r.returncode == 2
+    assert "tender" in r.stderr and "0.5.0" in r.stderr
+
+
+def test_e2e_old_chinese_config_rejected_with_hint(tmp_path):
+    legacy = tmp_path / "legacy.json"
+    legacy.write_text(json.dumps({"roles": {"示例": {}}}, ensure_ascii=False), encoding="utf-8")
+    r = _run(["--list-providers"], _base_env(tmp_path, voice_config_path=legacy))
+    assert r.returncode == 2, (r.stdout, r.stderr)
+    assert "roles.示例" in r.stderr and "roles.default" in r.stderr
+
+
 # ---------------------------------------------------------------------------
 # 4. 成功链（注入 fake openai + fake ffmpeg，走真实 CLI，不触网）
 # ---------------------------------------------------------------------------
@@ -278,11 +297,15 @@ def test_e2e_success_chain_with_fake_provider(tmp_path):
     ref.parent.mkdir()
     ref.write_bytes(b"FAKEREFBYTES" * 8)
 
-    cfg = json.loads((REPO_ROOT / "voice_skill" / "voice-config.json").read_text(encoding="utf-8"))
+    import yaml
+
+    cfg = yaml.safe_load(
+        (REPO_ROOT / "voice_skill" / "config" / "voice.default.yaml").read_text(encoding="utf-8")
+    )
     cfg["roles"]["default"]["voice_primary"]["ref"] = str(ref)
     cfg["roles"]["default"]["voice_primary"]["speed"] = 1.0  # 免 ffmpeg atempo 二次转码
     cfg_path = tmp_path / "voice-config.json"
-    cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+    cfg_path.write_text(json.dumps(cfg, ensure_ascii=False), encoding="utf-8")
 
     env = _base_env(tmp_path, voice_config_path=cfg_path, extra={
         "MIMO_API_KEY": "sk-fake",

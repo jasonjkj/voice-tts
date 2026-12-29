@@ -11,3 +11,8 @@ config.override.yaml
 config.override.yml
 .env
 out/
+
+# Superpowers 过程稿（不入库；docs/ 留给正式文档）
+.superpowers/
+docs/superpowers/
+*.bak-*

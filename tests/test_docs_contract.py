@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""文档契约测试：把 README 记录的标准 API / voice-config schema / 八声线名称
-钉成可执行断言，防止文档与实现静默漂移。**离线、不触网、不碰 ~/.hermes**。
+"""文档契约测试（0.5.0）：把标准 API / voice 配置 schema / 八声线英文 id 钉成可执行断言。
 
-覆盖（README §4/§5/§7 记录的内容）：
-1. 公开 API 签名（`voice_skill.voice.speak` 等）与 README §4 一致。
+覆盖（README 记录的内容）：
+1. 公开 API 签名（`voice_skill.voice.speak` 等）——role 默认英文 id `default`。
 2. console 入口 `voice-bff` == `voice_skill.speak:main`（pyproject 声明 + 已装元数据）。
-3. 八声线规范名（8 个）在配置真实存在、`resolve_voice_mode` 全命中、`list_voice_modes` 出 8 行。
-4. 七档 emotion_id → 声线直连映射；`冷面` 无 emotion_id。
-5. `voice-config.json` schema（顶层键 / active / providers / roles / moods / voice_modes /
-   clone_styles / voices / retry）。
-6. 配置三段式优先级：`VOICE_CONFIG_PATH` > `VOICE_HOME/voice-config.json` > 包内默认。
+3. 八声线英文 id（8 个）在配置真实存在、`resolve_voice_mode` 全命中、`list_voice_modes` 出 8 行。
+4. 八档 emotion_id → 声线直连映射（冷面补 cold）。
+5. `config/voice.default.yaml` schema（顶层键 / active / providers / roles / moods /
+   voice_modes / clone_styles / voices / retry / hooks / providers_extra）。
+6. 配置链优先级（0.5.0 分层）：VOICE_CONFIG_PATH > … > 包内默认；旧中文 key 报错提示。
+7. `speak()` 文档化行为：默认 role=default；旧中文取值报错提示新名。
 
 运行：python3 -m pytest tests/ -q
 """
@@ -24,28 +24,37 @@ import pytest
 
 import voice_skill.speak as speak
 import voice_skill.voice as voice
+from voice_skill.errors import ConfigError
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
-# README §4 记录的八声线规范名（顺序即配置 `voice_modes` 顺序）
-VOICE_MODES = ["温柔", "魅惑", "清醒", "冷面", "热烈", "俏皮", "深沉", "慵懒"]
-# 七档情绪直连（README §4 / voice-modes.md）
-HORMONE_MAP = {
-    "温柔": "tender",
-    "魅惑": "teasing",
-    "清醒": "sharp",
-    "热烈": "fierce",
-    "俏皮": "playful",
-    "深沉": "deep",
-    "慵懒": "lazy",
+# 八声线规范英文 id（顺序即配置 `voice_modes` 顺序）
+VOICE_MODES = ["tender", "teasing", "sharp", "cold", "fierce", "playful", "deep", "lazy"]
+# 八档情绪直连（README）
+EMOTION_MAP = {
+    "tender": "tender",
+    "teasing": "teasing",
+    "sharp": "sharp",
+    "cold": "cold",
+    "fierce": "fierce",
+    "playful": "playful",
+    "deep": "deep",
+    "lazy": "lazy",
 }
+MOODS = [
+    "default", "festive", "happy", "tender", "teasing", "sharp", "cold", "fierce",
+    "tsundere", "unhinged", "lazy", "serious", "playful", "deep", "midnight",
+]
 
 
 @pytest.fixture(autouse=True)
-def _isolate_config_env(monkeypatch):
-    """默认读包内配置：清掉 VOICE_HOME / VOICE_CONFIG_PATH（个别测试自行设置）。"""
+def _isolate_config_env(monkeypatch, tmp_path):
+    """默认读包内配置：清掉 VOICE_HOME / VOICE_CONFIG_PATH 并隔离 cwd。"""
     monkeypatch.delenv("VOICE_HOME", raising=False)
     monkeypatch.delenv("VOICE_CONFIG_PATH", raising=False)
+    monkeypatch.delenv("ZHIQIU_VOICE_ROOT", raising=False)
+    monkeypatch.delenv("VOICE_SKILL_ROOT", raising=False)
+    monkeypatch.chdir(tmp_path)
 
 
 @pytest.fixture
@@ -58,7 +67,7 @@ def _params(fn):
 
 
 # ---------------------------------------------------------------------------
-# 1. 公开 API 签名（README §4）
+# 1. 公开 API 签名
 # ---------------------------------------------------------------------------
 
 class TestPublicApiSignatures:
@@ -78,7 +87,6 @@ class TestPublicApiSignatures:
         assert p["out"].default is None
 
     def test_speak_return_annotation_str(self):
-        # `from __future__ import annotations` → 注解是字符串
         ann = inspect.signature(voice.speak).return_annotation
         assert ann in ("str", str)
 
@@ -114,7 +122,7 @@ class TestPublicApiSignatures:
 
 
 # ---------------------------------------------------------------------------
-# 2. CLI 入口（README §2/§3）
+# 2. CLI 入口
 # ---------------------------------------------------------------------------
 
 class TestCliEntry:
@@ -131,7 +139,7 @@ class TestCliEntry:
 
 
 # ---------------------------------------------------------------------------
-# 3. 八声线契约（README §4）
+# 3. 八声线契约（英文 id）
 # ---------------------------------------------------------------------------
 
 class TestVoiceModesContract:
@@ -140,8 +148,10 @@ class TestVoiceModesContract:
 
     def test_each_mode_has_documented_fields(self, cfg):
         for name, m in cfg["voice_modes"].items():
-            assert {"mood", "label", "desc", "rate", "pitch"} <= set(m), name
-            assert name in m["label"], name
+            assert {"mood", "emotion_id", "label", "desc", "rate", "pitch"} <= set(m), name
+            assert m["label"].strip(), name
+            assert m["desc"].strip(), name
+            assert m["emotion_id"] == name
 
     def test_resolve_voice_mode_maps_all(self, cfg):
         for name in VOICE_MODES:
@@ -149,6 +159,7 @@ class TestVoiceModesContract:
 
     def test_resolve_voice_mode_unknown_none(self, cfg):
         assert speak.resolve_voice_mode(cfg, "不存在") is None
+        assert speak.resolve_voice_mode(cfg, "nope") is None
 
     def test_list_voice_modes_prints_eight_lines(self, cfg):
         buf = io.StringIO()
@@ -158,37 +169,42 @@ class TestVoiceModesContract:
         assert len(body) == 8
         for name in VOICE_MODES:
             assert cfg["voice_modes"][name]["label"] in buf.getvalue(), name
+            assert name in buf.getvalue(), name
 
 
 # ---------------------------------------------------------------------------
-# 4. 情绪直连契约（README §4）
+# 4. 情绪直连契约
 # ---------------------------------------------------------------------------
 
-class TestHormoneContract:
-    def test_seven_emotion_ids_map_to_modes(self, cfg):
-        for mode, hid in HORMONE_MAP.items():
+class TestEmotionContract:
+    def test_eight_emotion_ids_map_to_modes(self, cfg):
+        for mode, hid in EMOTION_MAP.items():
             name, m = voice.voice_mode_for_emotion(cfg, {"mood_id": hid})
             assert name == mode, hid
             assert m["emotion_id"] == hid
 
-    def test_lengmian_is_manual_without_emotion_id(self, cfg):
-        assert "emotion_id" not in cfg["voice_modes"]["冷面"]
+    def test_cold_mode_has_emotion_id_cold(self, cfg):
+        # 0.5.0：冷面补 cold，八档一致直连
+        assert cfg["voice_modes"]["cold"]["emotion_id"] == "cold"
+        name, m = voice.voice_mode_for_emotion(cfg, {"mood_id": "cold"})
+        assert name == "cold" and m["mood"] == "cold"
 
-    def test_unknown_or_empty_hormone_returns_none(self, cfg):
+    def test_unknown_or_empty_emotion_returns_none(self, cfg):
         assert voice.voice_mode_for_emotion(cfg, {"mood_id": "nope"}) is None
         assert voice.voice_mode_for_emotion(cfg, None) is None
         assert voice.voice_mode_for_emotion(cfg, {}) is None
 
 
 # ---------------------------------------------------------------------------
-# 5. voice-config.json schema（README §4）
+# 5. voice 配置 schema
 # ---------------------------------------------------------------------------
 
 class TestVoiceConfigSchema:
     def test_top_level_keys(self, cfg):
         required = {
-            "default_role", "active", "providers", "roles", "moods", "mood_pool",
-            "voice_modes", "clone_styles", "voices", "role_voices", "retry",
+            "enabled", "default_role", "active", "providers", "providers_extra",
+            "roles", "moods", "mood_pool", "voice_modes", "clone_styles",
+            "voices", "role_voices", "retry", "hooks",
         }
         assert required <= set(cfg)
 
@@ -205,11 +221,13 @@ class TestVoiceConfigSchema:
             assert {"name", "priority", "status", "type", "desc"} <= set(p)
 
     def test_roles_schema(self, cfg):
-        zhiqiu = cfg["roles"]["default"]
+        assert cfg["default_role"] == "default"
+        default = cfg["roles"]["default"]
         for key in ("voice_primary", "voice_secondary"):
-            assert "provider" in zhiqiu[key], key
+            assert "provider" in default[key], key
 
     def test_moods_schema(self, cfg):
+        assert list(cfg["moods"]) == MOODS
         for name, m in cfg["moods"].items():
             assert {"rate", "pitch", "label"} <= set(m), name
 
@@ -225,40 +243,81 @@ class TestVoiceConfigSchema:
         for name in cfg["mood_pool"]:
             assert name in cfg["moods"], name
 
-    def test_voices_schema(self, cfg):
+    def test_voices_schema_and_presets_non_real_names(self, cfg):
         assert cfg["voices"]
         for vid, v in cfg["voices"].items():
-            assert {"id", "mode", "label", "voice_desc", "style"} <= set(v), vid
+            assert {"id", "mode", "label", "voice_desc", "style", "notes"} <= set(v), vid
             assert v["id"] == vid
+            for forbidden in ("旧学者女声", "旧市井男声", "旧说书学者", "旧知识男声", "中性女声"):
+                assert forbidden not in vid and forbidden not in v["label"]
 
     def test_retry_schema(self, cfg):
         assert {"max_attempts", "delay_seconds"} <= set(cfg["retry"])
 
+    def test_no_chinese_schema_keys(self, cfg):
+        for group in ("roles", "moods", "voice_modes", "clone_styles", "role_voices", "voices"):
+            for key in cfg[group]:
+                assert key.isascii(), (group, key)
+
 
 # ---------------------------------------------------------------------------
-# 6. 配置三段式优先级（README §4/§7）
+# 6. 配置链优先级（0.5.0 分层）与旧中文 key 报错
 # ---------------------------------------------------------------------------
 
 class TestConfigPrecedence:
     def test_voice_config_path_beats_voice_home(self, monkeypatch, tmp_path):
-        (tmp_path / "voice-config.json").write_text('{"marker": "HOME"}', encoding="utf-8")
+        (tmp_path / "voice-config.json").write_text(
+            '{"retry": {"max_attempts": 5}}', encoding="utf-8"
+        )
         explicit = tmp_path / "explicit.json"
-        explicit.write_text('{"marker": "PATH"}', encoding="utf-8")
+        explicit.write_text('{"retry": {"max_attempts": 9}}', encoding="utf-8")
         monkeypatch.setenv("VOICE_HOME", str(tmp_path))
         monkeypatch.setenv("VOICE_CONFIG_PATH", str(explicit))
-        assert voice.load_config()["marker"] == "PATH"
+        assert voice.load_config()["retry"]["max_attempts"] == 9
+
+    def test_voice_config_path_accepts_yaml_by_suffix(self, monkeypatch, tmp_path):
+        explicit = tmp_path / "explicit.yaml"
+        explicit.write_text("retry:\n  max_attempts: 7\n", encoding="utf-8")
+        monkeypatch.setenv("VOICE_HOME", str(tmp_path))
+        monkeypatch.setenv("VOICE_CONFIG_PATH", str(explicit))
+        assert voice.load_config()["retry"]["max_attempts"] == 7
 
     def test_voice_home_beats_package_default(self, monkeypatch, tmp_path):
-        (tmp_path / "voice-config.json").write_text('{"marker": "HOME"}', encoding="utf-8")
+        (tmp_path / "voice-config.json").write_text(
+            '{"retry": {"max_attempts": 4}}', encoding="utf-8"
+        )
         monkeypatch.setenv("VOICE_HOME", str(tmp_path))
-        assert voice.load_config()["marker"] == "HOME"
+        assert voice.load_config()["retry"]["max_attempts"] == 4
+
+    def test_voice_yaml_chain_beats_legacy_json(self, monkeypatch, tmp_path):
+        (tmp_path / "voice-config.json").write_text(
+            '{"retry": {"max_attempts": 4}}', encoding="utf-8"
+        )
+        (tmp_path / "voice.yaml").write_text("retry:\n  max_attempts: 6\n", encoding="utf-8")
+        (tmp_path / "voice.local.yaml").write_text(
+            "retry:\n  delay_seconds: 3\n", encoding="utf-8"
+        )
+        monkeypatch.setenv("VOICE_HOME", str(tmp_path))
+        cfg = voice.load_config()
+        assert cfg["retry"]["max_attempts"] == 6
+        assert cfg["retry"]["delay_seconds"] == 3  # 深合并保留其余键
 
     def test_package_default_when_unset(self, cfg):
         assert cfg["active"]["primary"] == "mimo-clone"
 
+    def test_old_chinese_config_rejected_with_hint(self, monkeypatch, tmp_path):
+        (tmp_path / "voice-config.json").write_text(
+            '{"roles": {"示例": {"voice_primary": {}}}}', encoding="utf-8"
+        )
+        monkeypatch.setenv("VOICE_HOME", str(tmp_path))
+        with pytest.raises(ConfigError) as exc:
+            voice.load_config()
+        assert "roles.示例" in str(exc.value)
+        assert "roles.default" in str(exc.value)
+
 
 # ---------------------------------------------------------------------------
-# 7. speak() 文档化行为（README §4）
+# 7. speak() 文档化行为
 # ---------------------------------------------------------------------------
 
 class TestSpeakDocumentedBehavior:
@@ -276,6 +335,25 @@ class TestSpeakDocumentedBehavior:
         monkeypatch.setattr(voice, "_speak_edge", lambda *a, **k: False)
         with pytest.raises(RuntimeError):
             voice.speak("你好", out=tmp_path / "o.mp3")
+
+    def test_old_chinese_values_rejected_with_hint(self, tmp_path):
+        with pytest.raises(ConfigError) as exc:
+            voice.speak("你好", role="示例", out=tmp_path / "o.mp3")
+        assert "default" in str(exc.value)
+        with pytest.raises(ConfigError) as exc:
+            voice.speak("你好", mood="温柔", out=tmp_path / "o.mp3")
+        assert "tender" in str(exc.value)
+
+    def test_default_role_is_default_english(self, monkeypatch, tmp_path):
+        seen = {}
+
+        def fake_clone(text, out, speed, role_cfg, cfg, mood_name=None, style_text=None):
+            seen["role_cfg"] = role_cfg
+            return True
+
+        monkeypatch.setattr(voice, "_speak_mimo_clone", fake_clone)
+        voice.speak("你好", out=tmp_path / "o.mp3")
+        assert "voice_primary" in seen["role_cfg"]  # 默认 role=default 命中新 schema
 
 
 if __name__ == "__main__":

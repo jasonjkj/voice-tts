@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Skill 入口：克隆本仓后可直接跑，无需先 pip install（仍需依赖 openai/edge-tts）。
+"""Skill 入口：克隆本仓后可直接跑，无需先 pip install（仍需依赖 extras [speak]）。
 
 用法:
-  python3 scripts/speak.py --text "睡吧，我在" --voice-mode 温柔 --out /tmp/out.mp3
+  python3 scripts/speak.py --text "睡吧，我在" --voice-mode tender --out /tmp/out.mp3
   python3 scripts/speak.py --list-voice-modes
 """
 from __future__ import annotations

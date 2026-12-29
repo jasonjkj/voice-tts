@@ -15,7 +15,7 @@ def test_home_env(monkeypatch, tmp_path):
 
 def test_home_default_is_package_dir(monkeypatch):
     monkeypatch.delenv("VOICE_HOME", raising=False)
-    monkeypatch.delenv("VOICE_SKILL_ROOT", raising=False)
+    monkeypatch.delenv("ZHIQIU_VOICE_ROOT", raising=False)
     monkeypatch.delenv("VOICE_SKILL_ROOT", raising=False)
     monkeypatch.setattr(v, "skill_root", lambda: None)
     assert v._home().name == "voice_skill"
@@ -23,23 +23,25 @@ def test_home_default_is_package_dir(monkeypatch):
 
 def test_home_prefers_skill_root(monkeypatch, tmp_path):
     monkeypatch.delenv("VOICE_HOME", raising=False)
-    monkeypatch.delenv("VOICE_SKILL_ROOT", raising=False)
+    monkeypatch.delenv("ZHIQIU_VOICE_ROOT", raising=False)
     monkeypatch.setenv("VOICE_SKILL_ROOT", str(tmp_path))  # 旧名仍生效
     assert v._home() == tmp_path.resolve()
 
 
 def test_config_prefers_voice_home(monkeypatch, tmp_path):
-    (tmp_path / "voice-config.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "voice.yaml").write_text("retry:\n  max_attempts: 7\n", encoding="utf-8")
     monkeypatch.setenv("VOICE_HOME", str(tmp_path))
     monkeypatch.setattr(v, "skill_root", lambda: None)
-    assert v.load_config() == {}
+    cfg = v.load_config()
+    assert cfg["retry"]["max_attempts"] == 7
+    assert cfg["default_role"] == "default"  # 默认 YAML 仍生效（深合并）
 
 
 def test_yaml_override_deep_merge(monkeypatch, tmp_path):
     import json
     (tmp_path / "voice-config.json").write_text(json.dumps({
-        "active": {"primary": "mimo-clone", "fallback": ["edge"]},
-        "providers": {"mimo-clone": {"enabled": True}},
+        "active": {"fallback": ["edge"]},
+        "providers_extra": [{"name": "x", "priority": 9, "type": "http", "desc": "x"}],
     }), encoding="utf-8")
     (tmp_path / "config.override.yaml").write_text(
         "active:\n  primary: edge\n", encoding="utf-8")
@@ -48,7 +50,8 @@ def test_yaml_override_deep_merge(monkeypatch, tmp_path):
     cfg = v.load_config()
     assert cfg["active"]["primary"] == "edge"
     assert cfg["active"]["fallback"] == ["edge"]
-    assert cfg["providers"]["mimo-clone"]["enabled"] is True
+    assert cfg["active"]["secondary"] == "edge"  # 默认值保留
+    assert cfg["providers_extra"][0]["name"] == "x"
 
 
 def test_default_out_under_voice_home(monkeypatch, tmp_path):

@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
-"""speak.py — 语音子技能入口。
+"""speak.py — 语音子技能入口（0.5.0：八声线英文 id）。
 
-封装 voice.py（TTS 引擎），新增 --voice-mode（八声线：🌙温柔/🔥魅惑/🧠清醒/❄️冷面/⚡热烈/😋俏皮/🌘深沉/😴慵懒）。
-把 voice-mode 解析成对应 mood 参数后透传给 voice.py。
+封装 voice.py（TTS 引擎），--voice-mode 取英文 id：
+tender(温柔) / teasing(魅惑) / sharp(清醒) / cold(冷面) / fierce(热烈) / playful(俏皮) /
+deep(深沉) / lazy(慵懒)。把 voice-mode 解析成对应 mood 后透传给 voice.py。
 
 用法：
-  speak.py --text "睡吧，我在" --voice-mode 温柔 --out /tmp/zhiqiu.mp3
-  speak.py --text "去做。我担着。" --voice-mode 冷面 --out /tmp/zhiqiu.mp3
-  speak.py --text "早安" --role default --auto-mood --out /tmp/zhiqiu.mp3   # 透传 voice.py
+  speak.py --text "睡吧，我在" --voice-mode tender --out /tmp/out.mp3
+  speak.py --text "去做。我担着。" --voice-mode cold --out /tmp/out.mp3
+  speak.py --text "早安" --role default --auto-mood --out /tmp/out.mp3   # 透传 voice.py
   speak.py --list-voice-modes
 
 其余参数（--role/--provider/--voice/--speed/--list-*）原样透传 voice.py。
+旧中文声线（如「温柔」）直接报错并提示新英文 id。
 不指定任何声线 → 默认跟随当日情绪状态（emotion-state.json）。
 """
 from __future__ import annotations
@@ -18,17 +20,22 @@ from __future__ import annotations
 import argparse
 import sys
 
+from .config.loader import OLD_VOICE_MODE_KEYS
+from .errors import ConfigError
 from .voice import load_config
 
 
 def list_voice_modes(cfg: dict) -> None:
     modes = cfg.get("voice_modes", {})
     for name, m in modes.items():
-        print(f"  {m.get('label', name)} — {m.get('desc', '')} (rate={m.get('rate','+0%')} pitch={m.get('pitch','+0Hz')})")
+        print(
+            f"  {name} — {m.get('label', name)} — {m.get('desc', '')}"
+            f" (rate={m.get('rate','+0%')} pitch={m.get('pitch','+0Hz')})"
+        )
 
 
-def resolve_voice_mode(cfg: dict, name: str) -> str:
-    """voice-mode → mood 名。未知声线回报 None。"""
+def resolve_voice_mode(cfg: dict, name: str) -> str | None:
+    """voice-mode（英文 id）→ mood 名。未知声线回报 None。"""
     modes = cfg.get("voice_modes", {})
     entry = modes.get(name)
     if entry:
@@ -40,12 +47,19 @@ def main() -> int:
     from .voice import main as voice_main  # 同包，透传引擎
 
     parser = argparse.ArgumentParser(add_help=False)
-    parser.add_argument("--voice-mode", help="八声线：温柔/魅惑/清醒/冷面/热烈/俏皮/深沉/慵懒（与 --mood 二选一，优先级更高）")
+    parser.add_argument(
+        "--voice-mode",
+        help="八声线英文 id：tender/teasing/sharp/cold/fierce/playful/deep/lazy（与 --mood 二选一，优先级更高）",
+    )
     parser.add_argument("--list-voice-modes", action="store_true", help="列出八声线映射")
     parser.add_argument("--style", help="克隆声线自由风格补充文本（透传给 voice.py）")
     args, rest = parser.parse_known_args()
 
-    cfg = load_config()
+    try:
+        cfg = load_config()
+    except ConfigError as e:
+        print(str(e), file=sys.stderr)
+        return 2
 
     if args.list_voice_modes:
         list_voice_modes(cfg)
@@ -54,6 +68,13 @@ def main() -> int:
     rebuild = list(rest)
 
     if args.voice_mode:
+        if args.voice_mode in OLD_VOICE_MODE_KEYS:
+            print(
+                f"旧中文声线 {args.voice_mode} → 0.5.0 起为 {OLD_VOICE_MODE_KEYS[args.voice_mode]}；"
+                f"可用：{', '.join(cfg.get('voice_modes', {}))}",
+                file=sys.stderr,
+            )
+            return 2
         mood = resolve_voice_mode(cfg, args.voice_mode)
         if mood is None:
             print(f"未知声线 {args.voice_mode}，可用：{', '.join(cfg.get('voice_modes', {}))}", file=sys.stderr)

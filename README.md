@@ -1,229 +1,264 @@
-# voice-skill（语音合成子技能）
+# voice-skill（语音：听 + 说）
 
-> 私有 pip 包 **`voice-skill`**（真源仓库 `jasonjkj/voice-skill`）。八声线 TTS：MiMo-V2.5 克隆主线 + 微软 edge 兜底。
-> 宿主 `hermes-config` 经 `requirements.txt` 以 **git tag 锁版本**消费本包。
-> 本文件是自包含参考——一个没读过源码的模型照此即可完成 **用法 / 宿主接线 / 同步**。
+> 公开 pip 包 **`voice-skill`**（真源仓库 `jasonjkj/voice-tts`）。
+> **0.5.0 起三模块 × 三配置**（纯 Python）：**听**（VAD / ASR / 回声 / 打断 / `Listener`）、
+> **说·通用流式**（`speak_stream` / `TtsEngine` 编排 + 多 provider）、**说·音色**（八声线 + MiMo 克隆 + edge 兜底）。
+> 调用方经 `requirements.txt` 以 **git tag 锁版本**消费本包（按需选 extras）。
+> 本文件是自包含参考——一个没读过源码的模型照此即可完成 **用法 / 配置 / 宿主接线 / 同步**。
 
 ---
 
 ## 1. 定位
 
-- 语音合成子技能（TTS）：把「要说什么」→「用什么声线」→「生成 mp3」三步接起来。
-- **八声线**（`voice-mode`）：🌙温柔 / 🔥魅惑 / 🧠清醒 / ❄️冷面 / ⚡热烈 / 😋俏皮 / 🌘深沉 / 😴慵懒——
-  是**同一角色本魂的语气变化，不是换人设**。不指定声线时默认跟随当日情绪状态。
-- provider 预制三档（`voice-config.json` `providers`）+ 可配置扩展（`providers_extra`）：
-  - **`mimo-clone`（主线）**：小米 MiMo-V2.5-TTS-VoiceClone，`refs/example-reference.mp3` 零样本复刻声线；
-    情绪不走 rate/pitch，而是把 `clone_styles` 文案注入 voiceclone 的 user message。
-  - **`edge`（兜底）**：微软 edge-tts（`zh-CN-XiaoxiaoNeural`，免费）；高频限流内置 1 次 2s 重试。
-  - **`mimo`（备用）**：小米 MiMo-TTS voicedesign 定制声线，走 `voices` 预置；默认不在回退链。
-  - **自定义**：`config.yaml` 的 `providers_extra`（`type: http` 或 `module`），样例见 `config.example.yaml`。
-- 主/备顺序由 `active` 段配置驱动（`auto` = 主失败自动切兜底，`primary` = 只用主；可选 `fallback` 列表）。
-- `refs/example-reference.mp3`：克隆主线参考音（徐志摩《再别康桥》全文，温柔声线，约 63 秒），可直接试听。
+- **听（listen）**：把「收到声音」→「VAD 判句」→「回声过滤」→「ASR 转写」→「打断判定」接起来；
+  含 `Listener` 门面、音频帧切片/编码、热词、运行日志；设备层以 `PlaybackGate` 协议接入。
+- **说·通用流式（tts）**：`speak_stream(text, …)` 异步迭代 `(bytes, mime)`；`TtsEngine` 主备回退链
+  （默认 `edge-direct` → `volc-plan-tts` → `mimo_tts`）、流式能力裁决、情绪（emotion）映射、分句、hooks。
+- **说·音色（voice）**：八声线（`voice-mode`）TTS，保持 0.4.0 行为；provider 主备 `mimo-clone` → `edge`
+  （备用 `mimo`）；0.5.0 **schema key 全部英文 id**，旧中文 key 报错并提示新名。
+- **门面**：`from voice_skill import Listener, Voice, create_vad, create_asr`；三模块各自独立入口仍是主入口，
+  门面只做惰性转发，互不拉起对方重依赖。
 
-## 2. 安装 / 宿主消费
+---
 
-**可独立使用，不依赖宿主。** 本仓 `pip install -e .` 后，用 `VOICE_DOTENV` 指任意含 `MIMO_API_KEY` 的 `.env` 即可发声。
+## 2. 安装 / extras
 
-**宿主消费**（`hermes-config` 生产路径）：`requirements.txt` 锁 git tag——
+基础依赖（裸安装）= **`PyYAML>=6`**（三模块默认配置 YAML 解析）。其余按 extras 选装：
+
+| extras | 安装命令 | 内容 | 适用 |
+|--------|----------|------|------|
+| `speak` | `pip install -e ".[speak]"` | `openai`（MiMo 克隆）、`edge-tts` | 只要音色 / `voice-bff` |
+| `tts` | `pip install -e ".[tts]"` | `aiohttp>=3.9`、`edge-tts` | 通用流式说（cloud providers / edge） |
+| `listen` | `pip install -e ".[listen]"` | `numpy>=1.24`、`aiohttp>=3.9` | 听侧基础：VAD / 音频帧 / 火山云 ASR |
+| `listen-local` | `pip install -e ".[listen-local]"` | `numpy>=1.24`、`sherpa-onnx>=2.0.1` | 本地 ASR：`sensevoice`、`x-asr` |
+| `asr-whisper` | `pip install -e ".[asr-whisper]"` | `faster-whisper`（预留，0.5.0 未接入 provider） | 后续版本 |
+| `all` | `pip install -e ".[all]"` | `numpy` + `aiohttp` + `sherpa-onnx` + `openai` + `edge-tts` | 三模块全要 |
+
+- `import voice_skill` 只导门面与纯 stdlib，不 import `yaml` / `numpy` / `aiohttp` / `openai` / `edge_tts`；
+  `import voice_skill.tts` 也不 import `aiohttp` / `edge_tts`（provider 方法内懒加载）。
+- 可选依赖缺失**不静默**：抛 `MissingDependencyError`（`RuntimeError` 子类），文案含 `pip install 'voice-skill[extras]'` 提示。
+
+**宿主消费**（打 tag 后按需写 extras）：
 
 ```
-voice-skill @ git+ssh://git@github.com/jasonjkj/voice-skill.git@v0.3.0
+voice-skill[all] @ git+ssh://git@github.com/jasonjkj/voice-tts.git@v0.5.0
+# 或只听：voice-skill[listen] @ git+ssh://git@github.com/jasonjkj/voice-tts.git@v0.5.0
+# 或只要音色：voice-skill[speak] @ git+ssh://git@github.com/jasonjkj/voice-tts.git@v0.5.0
 ```
 
-宿主 venv 内安装：
+> 版本号以 `pyproject.toml` 与 tag 为准；宿主接线由宿主仓自行更新。
 
-```bash
-pip install -r requirements.txt
-```
+---
 
-**本地开发 / 独立跑**（本仓克隆）：
+## 3. 三模块三配置
 
-```bash
-pip install -e .
-VOICE_DOTENV=/path/to/.env python3 -m voice_skill.voice \
-  --text "睡吧，我在" --provider mimo-clone --out /tmp/x.mp3
-# 或：python3 scripts/enter.py --text "…" --voice-mode 温柔 --out /tmp/x.mp3
-```
+包内默认只读真源：`voice_skill/config/{listen,tts,voice}.default.yaml`。
 
-安装后提供 console 脚本 **`voice-bff`**（= `voice_skill.speak:main`）。
-未 `pip install` 时，用模块等价入口 `python -m voice_skill.speak` / `python -m voice_skill.voice`。
+**覆盖链（低 → 高）：**
 
-## 3. 用法 / CLI
+- `listen` / `tts`：包内默认 YAML → `$VOICE_HOME/<kind>.yaml` → `./<kind>.yaml` → `./<kind>.local.yaml`
+  → 显式 env 文件（`ZHIQIU_VOICE_LISTEN_CONFIG` / `ZHIQIU_VOICE_TTS_CONFIG`）→ 显式参数 `config`（dict 或 path）。
+- `voice`：`voice.default.yaml` → `$VOICE_HOME/voice-config.json`（JSON 覆盖层，兼容旧路径名；**须 0.5.0 英文 schema**）→ `$VOICE_HOME/voice.yaml`
+  → `./voice.yaml` → `./voice.local.yaml` → 旧 `config*.yaml`（skill_root / `VOICE_HOME`）
+  → `VOICE_CONFIG_PATH`（最高显式，JSON/YAML 按后缀）→ 显式参数。
+  包内不再分发旧 `voice-config.json`；把 0.4.0 旧中文 schema 放进去会报错并提示新英文 id。
 
-console 脚本 `voice-bff`（等价 `python -m voice_skill.speak`）：
+**合并与校验：**
 
-```bash
-# 八声线发声（BFF 主入口）
-VOICE_HOME=~/.hermes/voice voice-bff --text "睡吧，我在" --voice-mode 温柔 --out /tmp/zhiqiu.mp3
-VOICE_HOME=~/.hermes/voice voice-bff --text "去做。我担着。" --voice-mode 冷面 --out /tmp/zhiqiu.mp3
-VOICE_HOME=~/.hermes/voice voice-bff --list-voice-modes        # 打印 8 行八声线
-
-# 模块等价入口（未 pip install 时）
-VOICE_HOME=~/.hermes/voice python3 -m voice_skill.speak --text "你是我的。" --voice-mode 热烈 --out /tmp/zhiqiu.mp3
-```
-
-引擎直入口 `python -m voice_skill.voice`（TTS 引擎本体；`--list-*` 为纯配置离线命令）：
-
-```bash
-python3 -m voice_skill.voice --list-providers         # provider 主备
-python3 -m voice_skill.voice --list-presets           # voicedesign 音色预置
-python3 -m voice_skill.voice --list-moods             # 情绪 rate/pitch 表
-python3 -m voice_skill.voice --list-styles            # 克隆 8 档风格文案
-python3 -m voice_skill.voice --text "你好" --provider edge --out /tmp/o.mp3
-```
-
-参数（`voice_skill.speak` 额外支持 `--voice-mode` / `--list-voice-modes`；其余原样透传 `voice_skill.voice`）：
-
-| 参数 | 说明 |
-|------|------|
-| `--text` / `--text-file` | 待合成文本，二者必须给其一 |
-| `--out` | 输出 mp3 路径；缺省 `VOICE_HOME/out/tts_<时间戳>.mp3` |
-| `--voice-mode` | 八声线（与 `--mood` 二选一，**`--voice-mode` 优先**） |
-| `--mood` | 显式情绪（`voice-config.json` `moods` 键，如 `温柔`） |
-| `--auto-mood` | 随机情绪（按时间段加权） |
-| `--style` | 克隆声线自由风格补充文本（与 8 档 mood 叠加注入） |
-| `--role` / `--provider` / `--preset` / `--voice` / `--speed` | 角色 / provider / voicedesign 预置 / edge 音色 / 语速 |
-| `--list-voice-modes` / `--list-providers` / `--list-presets` / `--list-moods` / `--list-styles` | 离线列表命令 |
-
-## 4. API / 模块参考
-
-Python 直接调用（包已装入宿主 venv）：
+- dict 深合并；list **整表替换**；标量覆盖；`null` 置 None。
+- `${VAR}` 缺失 **fail-closed**（报键路径 + 来源 + 写法提示）；`${VAR:-}` 缺省为空；`enabled: false` 子树跳过展开与校验。
+- 未知键 / **旧中文 schema key** 报错（`ConfigError`）并提示新英文 id；`voice` 预置禁真人名。
+- 槽位值为内置名或 `pkg.mod:Class`；模块缺失抛 `MissingDependencyError`。
+- 来源追踪：`load_*_config(...).explain()` / `.explain_lines()`；`VOICE_DEBUG_CONFIG=1` 打印。
 
 ```python
-from voice_skill.voice import speak
+from voice_skill.config import load_listen_config, load_tts_config, load_voice_config
 
-path = speak("亲亲，我在呢", mood="温柔")            # 显式情绪，覆盖情绪
-path = speak("通知你一声", provider="edge")   # 强制微软兜底线
-path = speak("哈喽", preset="口播女声")             # 换声线预置（mimo）
+lc = load_listen_config()                 # LoadedConfig（dict 子类 + .kind / .sources / .explain() / .explain_lines()）
+tc = load_tts_config(env={})              # 显式 env 覆盖（空 dict = 不看进程 env）
+vc = load_voice_config()
 ```
 
-`voice_skill.voice` 公开函数（签名）：
+**开关（开箱即用 + 可关）：** `listen.enabled` / `listen.echo.enabled` / `listen.barge.enabled` / `listen.asr.enabled`；
+`tts.enabled` / `tts.emotion.enabled`（`auto|on|off`）/ 各 provider `enabled`；`voice.active.mode` 等照旧。
 
-| 函数 | 签名 | 说明 |
-|------|------|------|
-| `speak` | `speak(text, *, role="default", provider=None, preset=None, voice=None, mood=None, auto_mood=False, style=None, speed=1.0, out=None) -> str` | 合成语音，返回 mp3 路径；全失败抛 `RuntimeError`，空文本抛 `ValueError` |
-| `load_config` | `load_config() -> dict` | 读配置（三段式，每次重解析 env） |
-| `mood_from_file` | `mood_from_file(path=None) -> dict \| None` | 读情绪 JSON 的 `mood` 段；缺失/损坏 → `None`（安全退化） |
-| `voice_mode_for_emotion` | `voice_mode_for_emotion(cfg, hormone_state) -> tuple[str, dict] \| None` | 情绪 `mood_id` 直连声线档；无命中 → `None` |
-| `build_clone_style` | `build_clone_style(cfg, mood_name, style_text="") -> str` | 拼克隆风格指令；无命中且无自由文本 → `""` |
-| `mimo_clone_tts` | `mimo_clone_tts(text, ref, out, style="") -> bool` | MiMo-V2.5-VoiceClone 合成（wav→ffmpeg 转 mp3） |
-| `mimo_tts` | `mimo_tts(text, preset, out, mood=None, cfg=None) -> bool` | MiMo voicedesign 定制声线 |
-| `edge_tts` | `edge_tts(text, out, rate="+0%", pitch="+0Hz", voice="zh-CN-XiaoxiaoNeural") -> bool` | 微软 edge 免费兜底 |
-| `default_out_path` | `default_out_path() -> Path` | 默认落盘路径（`VOICE_CACHE` > `VOICE_HOME/out`） |
-| `resolve_voice` | `resolve_voice(cfg, role, explicit) -> str` | edge 音色解析（显式 > `role_voices` > 默认晓晓） |
-| `_provider_order` | `_provider_order(cfg, explicit) -> list[str \| None]` | provider 尝试顺序（内部） |
+---
 
-`voice_skill.speak`：`main() -> int`（CLI 入口），`resolve_voice_mode(cfg, name) -> str | None`，
-`list_voice_modes(cfg) -> None`。
+## 4. 用法
 
-`speak()` 行为约定：
+### 4.1 听：`Listener`
 
-- 返回合成好的 mp3 路径（`str`）。
-- 不传 `mood`/`auto_mood` → 自动读 `VOICE_MOOD_JSON` 指向的情绪 JSON 的 `mood` 段定声线。
-- `out` 不传 → 自动存 `VOICE_HOME/out/tts_<时间戳>.mp3`。
-- 全部 provider 失败抛 `RuntimeError`；空文本抛 `ValueError`。
+```python
+from voice_skill import Listener
 
-### voice-config.json schema
-
-**配置外展单文件**（解析三段式：`VOICE_CONFIG_PATH` > `VOICE_HOME/voice-config.json` > 包内默认）。字段：
-
-| 字段 | 类型 | 说明 |
-|------|------|------|
-| `default_role` | str | 默认角色名（`角色`） |
-| `active` | obj | `{mode, primary, secondary?}`；可选 `fallback: [provider…]`（有则取代 secondary） |
-| `providers` | list | 预制：每项 `{name, priority, status, type, desc, env_key?}` |
-| `providers_extra` | list | 可选追加；同名深合并。`type: http` 或 `python`/`module`+`module`/`entry` |
-| `roles` | obj | 每角色 `{voice_primary, voice_secondary}` 条目（`provider`/`ref`/`voice`/`rate`/`pitch`/`speed`/`label`） |
-| `moods` | obj | 每情绪 `{rate, pitch, label}`（mimo/edge 预设用） |
-| `mood_pool` | list[str] | `--auto-mood` 随机池（值须是 `moods` 键） |
-| `voice_modes` | obj | 八声线：每档 `{mood, label, desc, rate, pitch, emotion_id?}` |
-| `clone_styles` | obj | 八声线克隆风格文案（注入 voiceclone user message） |
-| `voices` | obj | voicedesign 音色预置：`{id, mode, label, voice_desc, style, notes}` |
-| `role_voices` | obj | 角色 → edge 音色映射 |
-| `retry` | obj | `{max_attempts, delay_seconds}` |
-
-**八声线规范名**（`voice_modes` 的键，也是 `--voice-mode` 取值）：
-
-```
-温柔 / 魅惑 / 清醒 / 冷面 / 热烈 / 俏皮 / 深沉 / 慵懒
+lst = Listener()                          # 默认 listen 配置；也可传 dict / LoadedConfig
+evs = lst.push(frame, barge_guard=False)  # frame: int16 ndarray 20ms@16k；返回 list[ListenEvent]
+#   ListenEvent(type="start"|"speech"|"end", pcm=..., text=..., verdict=..., detail=...)
+lst.set_playback(True, reference=b"")     # 设备层播放态 + 可选参考音（音频回声槽）
+lst.note_ai_sentence("我在呢")             # 登记 AI 最近句子（文本回声过滤）
+verdict = lst.judge("嗯？", lane="barge", voice_ms=0)   # 打断/回声/附和判定
+text = lst.transcribe(wav_path)           # 指定 wav 走 ASR（asr.enabled=false 时拒绝）
+lst.flush(); lst.reset(); lst.explain()
 ```
 
-七档与情绪 `emotion_id` **同名直连**（无映射表）：`温柔→tender`、`魅惑→teasing`、`清醒→sharp`、
-`热烈→fierce`、`俏皮→playful`、`深沉→deep`、`慵懒→lazy`；`冷面` **无 `emotion_id`**，是情绪 7 档外的手动专用档。
+- 自定义槽位：`vad.provider` / `asr.provider` / `echo.audio` / `echo.text` / `barge.provider` 可填 `pkg.mod:Class`；
+  `examples/echo_provider_example.py` 给出 `SimpleHighPassEchoCanceller` / `NormalizedEchoGate` 示例。
+- hooks（同步）：`on_vad_event` / `on_utterance` / `on_barge_verdict` / `on_echo_decision`；
+  hook 异常记日志不炸主链；同步入口拒绝 `async def` hook。
+- 低层入口仍可用：`from voice_skill import create_vad, create_asr`；
+  回声/打断：`voice_skill.listen.echo`（`TextEchoGate` / `create_text_gate` / `create_audio_gate`）、
+  `voice_skill.listen.barge`（`BargeJudge` / `classify` / `create_barge` / `Verdict`）。
+- **打断判定**：规则优先（回声 / 附和词 / 命令片段），默认阈值与 `listen.default.yaml` 一致。
 
-## 5. 宿主接线
+### 4.2 说·通用流式：`speak_stream`
 
-- **pin 行**：宿主 `hermes-config/requirements.txt` →
-  `voice-skill @ git+ssh://git@github.com/jasonjkj/voice-skill.git@v0.3.0`。
-- **env roots**（宿主 wrapper/systemd 注入）：
-  - `VOICE_HOME=~/.hermes/voice`——配置/数据根（`voice-config.json` + `refs/` + `out/`）。
-  - `VOICE_MOOD_JSON=~/.hermes/persona/hormone/data/emotion-state.json`——情绪情绪源。
-- **宿主薄壳**：`hermes-config/skills/voice/SKILL.md`——触发判据 + `voice-bff` 入口 + env 指路；
-  完整说明（八声线表、provider 配置、文件清单）以**包内 `SKILL.md`** 为准。
-- **网关调用**：网关按 `config.yaml` 的 TTS command 走宿主 venv 的 `python -m voice_skill.voice …`
-  （或 console `voice-bff`）；引擎从 venv/`sys.path` 加载 `voice_skill`，数据根由 `VOICE_HOME` 指定。
-- **禁止**用引擎内置 `text_to_speech` 工具发声——参数窄、无八声线/mood、ref 缺失时静默兜底 edge，绕开情绪系统。
+```python
+import asyncio
+from voice_skill.tts import speak_stream
 
-## 6. 同步 / 版本
+async def main():
+    async for chunk, mime in speak_stream("睡吧，我在。晚安。"):
+        # chunk: bytes（音频片）；mime 跟随数据（audio/mpeg / audio/pcm / …）
+        ...
 
-宿主按 **git tag 锁版本**，改本仓不会自动进宿主。契约 / 入口 / 数据结构变更必须 **bump version + 打新 tag**：
+asyncio.run(main())
+```
 
-1. 改 `pyproject.toml` 的 `version`；
-2. 提交（`main`）；
-3. `git tag vX.Y.Z` 并推送 tag；
-4. 通知宿主更新 `requirements.txt` 的 tag 引用，WSL 侧 `pip install -r requirements.txt` 重装。
+- 参数：`speak_stream(text, *, config=None, mood=None, role=None, voice=None)`。
+  - `config`：tts 配置 dict（或 `load_tts_config()`）；`mood`：英文 mood id（如 `tender`），旧中文报错；
+  - `role`：仅覆盖 `voice-skill` provider 的 role（默认 `default`），旧中文报错；
+  - `voice`：覆盖 speaker（provider 支持时生效）。
+- 语义：分句 → 逐句进 `TtsEngine`（主备链 + 流式裁决 + emotion 映射）→ 每片 emit `on_chunk`；失败 emit `on_error`；
+  落备用环 emit `on_provider_fallback`；`tts.enabled=false` 报 `ConfigError`。
+- 低层：`from voice_skill.tts import create, TtsEngine, stream_synth, clean_for_tts, SentenceSplitter`。
+- hooks（`tts.hooks`，可同步或 `async def`）：`on_sentence` / `on_chunk` / `on_provider_fallback` / `on_error`。
+- 默认 provider 链：`edge-direct`（免费、整句）→ `volc-plan-tts`（流式，需 `ARK_AGENTPLAN_API_KEY`）
+  → `mimo_tts`（需 `MIMO_API_KEY`）；备用环缺密钥只跳过并告警，**现役环 fail-closed**。
+- 自定义 TTS provider：
+  - `providers_extra` 追加（mapping，或 `[{name: ..., ...}]` list；同名与 `providers` 深合并覆盖），
+    不改内置主备链；条目 `type` 可写内置 type（如 `fake` / `edge_tts`）或 `pkg.mod:Class`。
+  - `tts.provider` 也可直接写 `pkg.mod:Class`（无注册项时按该槽位现装）。
+  - 自定义 provider 类构造接收该条目 dict（与内置 `create(cfg)` 同形），至少提供
+    `synthesize` / `synthesize_sync` / `stream_sentence` 之一；能力声明可选 `STREAMING` / `EMOTION` / `MIME`。
+    模块/属性缺失或签名不符 fail-closed（`MissingDependencyError` / `ConfigError`）。
 
-**只需 bump 的变更范围**：console 入口（`voice-bff`）、模块入口、`speak()`/CLI 参数与返回契约、
-`voice-config.json` 结构、`refs/` 约定、输出落盘契约。**只改文档/注释、不动契约的提交可不必 bump**。
+### 4.3 说·音色：`voice-bff` / `speak`
 
-**WSL 落盘要点**（详见 `AGENTS.md` §五）：私有远端只推 `jasonjkj/voice-skill`；
-`.env`、密钥、真实 ref 音频**永不入库**。
+```bash
+voice-bff --text "睡吧，我在" --voice-mode tender --out /tmp/x.mp3
+python3 -m voice_skill.speak --text "去做。我担着。" --voice-mode cold --out /tmp/x.mp3
+python3 -m voice_skill.speak --list-voice-modes
+python3 -m voice_skill.voice --list-providers
+```
 
-## 7. env 变量表
+```python
+from voice_skill import speak
+
+path = speak("亲亲，我在呢", mood="tender")
+path = speak("通知你一声", provider="edge")
+```
+
+**八声线（`--voice-mode` / `voice_modes` key 均为英文 id）：**
+
+| id | label | rate | pitch | 效果 |
+|----|-------|------|-------|------|
+| `tender` | 温柔 | +0% | +5Hz | 软、护、轻声细语 |
+| `teasing` | 魅惑 | +15% | +8Hz | 克制撩，七分留三分 |
+| `sharp` | 清醒 | +0% | -15Hz | 一针见血，直接点破 |
+| `cold` | 冷面 | +20% | -20Hz | 果断、命令式、我担着（手动专用） |
+| `fierce` | 热烈 | +20% | +5Hz | 热烈直白，不拐弯 |
+| `playful` | 俏皮 | +15% | +10Hz | 活泼爱闹，损你是闹你 |
+| `deep` | 深沉 | -10% | -10Hz | 话少但每句有分量 |
+| `lazy` | 慵懒 | -20% | +0Hz | 拖尾带倦，你有事我第一个到 |
+
+- `--voice-mode` 优先于 `--mood`；不指定时读 `VOICE_MOOD_JSON` 的 `mood_id`（`tender` 等）直连声线，读不到走 `default`。
+- **0.5.0 破坏性变更**：`--voice-mode 温柔`、`mood="温柔"`、`role="示例"` 等旧中文值一律报错（退出码 2 / `ConfigError`），
+  错误信息给出对应英文 id；中文仅保留在 label / desc / style / notes / 热词等数据字段。
+- `voices` 预置 key 全部非真人名：`female_scholar` / `male_deep` / `male_storyteller` / `default` /
+  `male_knowledge` / `female_neutral` / `female_neutral_anchor` / `female_companion`（内部 `notes` 原样保留）。
+- 角色 id 默认 `default`；`roles`、`providers`、`providers_extra`、`clone_styles` 语义与 0.4.0 相同。
+- 全失败抛 `RuntimeError`；空文本抛 `ValueError`；缺 ref 退化 `mimo_clone_tts` 返回 `False`。
+
+### 4.4 糖门面 `Voice`
+
+```python
+from voice_skill import Voice
+
+v = Voice()                         # 也可 Voice(listen=..., tts=...)
+lst = v.listen()
+path = v.speak("睡吧，我在", mood="tender")
+async for chunk, mime in v.speak_stream("晚安。"):
+    ...
+```
+
+---
+
+## 5. 槽位 / hooks 契约
+
+- **listen 槽位**（`vad.provider` / `asr.provider` / `echo.audio.provider` / `echo.text.provider` / `barge.provider`）：
+  值为内置名或 `pkg.mod:Class`。类须可**无参实例化**（可带默认参数，构造时不注入配置 dict）；函数/实例原样使用。
+  块内既有字段（如 `echo.text.min_chars` / `recent_sentences`）由内置槽读取；自定义槽自行管理默认值。
+- **tts 自定义 provider**（`providers_extra` 条目 `type` 或 `provider` 直写 `pkg.mod:Class`）：
+  类构造**接收 provider 条目 dict**（`__init__(self, cfg)`），实现 `synthesize` / `synthesize_sync` / `stream_sentence` 之一。
+- 同步 listen hooks：函数签名 `def hook(**kwargs)`；tts hooks 可 `async def hook(**kwargs)`。
+- 配置里引用的模块/属性不存在：格式错/属性缺失抛 `ConfigError`；模块缺依赖抛 `MissingDependencyError`（带 extras 提示）。
+- 设备层 `PlaybackGate` 协议定义在 `voice_skill/listen/echo/gate.py`（`voice_skill.listen.vad.base` 兼容重导出）：
+  只约定 `set_playback(playing: bool)`；`reference`（当前播放 TTS 音频）由 `Listener.set_playback(playing, reference=None)`
+  接收并交给音频回声槽。Android Kotlin AEC / 音频路由不随包分发。
+
+---
+
+## 6. 环境变量
 
 | 变量 | 作用 | 缺省 |
 |------|------|------|
-| `VOICE_HOME` | 配置/数据根（`voice-config.json`、`refs/`、`out/`） | 包目录 |
-| `VOICE_MOOD_JSON` | 当日情绪 JSON 路径（读 `mood` 段定声线） | 空（→ `default` 声线） |
-| `VOICE_CONFIG_PATH` | 显式配置文件路径（最高优先） | 未设（三段式：`VOICE_HOME` → 包内默认） |
-| `VOICE_CACHE` | 输出目录覆盖 | `VOICE_HOME/out/` |
-| `VOICE_DOTENV` | 显式指定 MIMO key 的 `.env` 文件（最高优先） | 未设（走下方候选链） |
-| `MIMO_API_KEY` | MiMo 主线 key；**显式置空 = 强制禁用**（跳过所有 `.env`） | 环境变量 → `VOICE_HOME/.env` → 包目录向上 3 层 → `~/.hermes/.env` → `~/.config/voice-skill/.env` |
+| `VOICE_HOME` | 配置/数据根（配置覆盖、`refs/`、`out/`） | 包目录 |
+| `VOICE_MOOD_JSON` | 当日情绪 JSON 路径（`mood.mood_id` 定声线） | 空 → `default` |
+| `VOICE_CONFIG_PATH` | 显式 voice 配置路径（voice 链最高显式层；JSON/YAML 按后缀） | 未设 |
+| `VOICE_CACHE` | voice 输出目录覆盖 | `VOICE_HOME/out/` |
+| `VOICE_DOTENV` | 显式 `.env`（含 `MIMO_API_KEY`） | 未设 |
+| `MIMO_API_KEY` | MiMo 主线 key；显式置空 = 强制禁用 | env → `VOICE_HOME/.env` → 包目录向上 3 层 → `~/.config/voice-skill/.env` |
+| `ARK_AGENTPLAN_API_KEY` | 火山 `volc-plan-tts` key（缺省为空） | 未设 |
+| `ZHIQIU_VOICE_LISTEN_CONFIG` | 显式 listen 配置文件 | 未设 |
+| `ZHIQIU_VOICE_TTS_CONFIG` | 显式 tts 配置文件 | 未设 |
+| `ZHIQIU_VOICE_LISTEN_*` | 听侧调试/日志/模型根 | 关 / 未设 |
+| `ZHIQIU_VOICE_LOG_FILE` | 运行日志滚动文件 | 未设（只控制台） |
+| `VOICE_DEBUG_CONFIG` | 配置来源 explain 打印 | 关 |
 
-## 8. 测试
+---
+
+## 7. 测试与冒烟
 
 ```bash
-python3 -m pytest tests/ -q
+python3 -m pytest tests/ -q          # 离线单测全绿（0 failed / 0 error）
+python3 -m voice_skill.speak --list-voice-modes
+python3 -m voice_skill.voice --list-providers
 ```
 
-- **离线单测（unit）**：mock `openai` + 假 `ffmpeg`，**不触网**。覆盖克隆成功链、
-  provider 回退顺序、配置三段式、`voice-config.json` schema、公开 API 签名、八声线映射。
-- **离线 e2e**：子进程真实 CLI（`HOME` 指向 tmp、`/tmp` 隔离，不碰 `~/.hermes`）。覆盖
-  `--list-*` 纯配置命令、配置三段式优先级、缺 key fail-fast、fake provider 成功链。
-- **网络门控 e2e**：真合成（`mimo-clone`/`mimo`/`edge`，需 `MIMO_API_KEY` + 网络）
-  默认 `skipif` 跳过；启用需 `MIMO_API_KEY=<key> VOICE_E2E_NETWORK=1`。
-- **期望**：全绿（`passed`，网络门控真合成项为 `skipped`）。提交前必跑，见 `AGENTS.md`。
+- 单测离线、不触网、不碰 `~/.config/voice-skill`；真合成（需 key/网络）不纳入硬门槛。
+- 完整冒烟以本仓 `tests/` 与 README 命令为准。
 
-## 9. 边界 / 已知缺口
+---
 
-- **edge 兜底触发条件**：`active.mode="auto"` 时主 provider（`mimo-clone`）失败即切 `edge`，
-  **任一**条件触发：`refs/` 参考音频缺失；`MIMO_API_KEY` 缺失；ref 超 7.5MB；`openai` 未安装；
-  voiceclone API 异常；ffmpeg 转码失败。`mode="primary"` 时只用主，**不回退**。
-- **`mimo` 备用**：仅显式 `--provider mimo` 或 `active.primary=mimo` 时用，默认不在回退链。
-- **真合成未纳入硬门槛**：无 key / 不触网时三类真合成不跑，由 mock（成功链）/ 离线降级路径替代验证。
-- **长文分段合成**：单次 voiceclone 偶发在 ~60s 音频处提前收尾（2026-11-26《再别康桥》现场，
-  最后 6 句丢失）。正文超过 120 字时自动按标点分段合成，再用 ffmpeg concat 拼接后统一转码；
-  任一段 `finish_reason=length` 直接判失败走兜底，半截音频不会落盘。
-- **edge 限流**：微软免费接口高频 `NoAudioReceived`，内置 1 次 2s 重试；仍失败则本次合成失败。
-- **入向（听）不覆盖**：亲亲微信语音条依赖微信自带语音转文字，本包只做出向（合成）。
-- **版本与 tag**：doc/test 变更不 bump；契约变更必须 bump（见 §6）。
+## 8. 边界 / 已知缺口（0.5.0）
+
+- 本仓纯 Python；**不做 Android / Kotlin / Gradle**，设备层回声消除与音频路由由调用方实现 `PlaybackGate` + 回声槽接入。
+- 本批只改本仓，**不改 `host-app`**（宿主 shim / 切包 / 依赖 tag 更新记 backlog）。
+- `faster-whisper` provider 尚未实现（`[asr-whisper]` 预留，配置会 fail-closed）。
+- tts 暂无独立 CLI（入口 `speak_stream` / `TtsEngine`）；音色仍有 `voice-bff`。
+- `listen.barge.mode`、`listen.asr.warmup_on_boot` 为宿主语义兼容字段（本包校验并保留，但运行时不读取；
+  宿主侧按原 host-app 逻辑消费 / 调用 `AsrEngine.warmup()`）。
+- 真实云端/本地模型合成未纳入自动化冒烟（无 key / 不触网）。
+
+---
 
 ## 依赖
 
-`openai`（MiMo 克隆）、`edge-tts`（兜底）、`ffmpeg`（系统安装，主线提速 / wav→mp3 转码）。
+- Python >= 3.10；base：`PyYAML>=6`；extras 见 §2。
+- 默认克隆主线另需 `ffmpeg`（提速）与 `MIMO_API_KEY`。
 
 ## 更多
 
-- 八声线设计备忘：`voice_skill/voice-modes.md`。
-- 宿主薄壳：`hermes-config/skills/voice/SKILL.md`。
-- 自测规约 / 提交纪律：`AGENTS.md`。
+
+- `SKILL.md`：子技能用法速查。
+

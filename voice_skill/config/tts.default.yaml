@@ -1,0 +1,151 @@
+# voice-skill 0.5.0 · 通用流式说（tts）模块默认配置（包内只读，唯一默认真源）
+#
+# 覆盖链（低 → 高）：
+#   config/tts.default.yaml
+#   → $VOICE_HOME/tts.yaml → ./tts.yaml → ./tts.local.yaml
+#   → ZHIQIU_VOICE_TTS_CONFIG（显式文件）→ 显式传入的 config
+#
+# 说明：
+# - 键名与默认值逐字段照搬 host-app `tts` 段（默认链 edge-direct → volc-plan-tts → mimo_tts）。
+# - 密钥一律 ${ENV} 占位；`${VAR:-}` 表示缺省为空（不阻塞配置加载，用到该 provider 时 fail-closed）。
+# - 本地模型路径留空由用户配置。
+# - 块开关：顶层 `enabled`、`emotion.enabled`（auto/on/off）；provider 条目自带 `enabled` 照旧。
+enabled: true
+provider: edge-direct
+concurrency: 1
+lookahead: 1
+sentence:
+  delimiters: "。！？!?；;…\n"
+  min_chars: 3
+  hard_wrap_chars: 26
+  comma: "，,"
+emotion:
+  enabled: auto
+  base_mood: tender
+  sources:
+    explicit_tag: false
+    context: true
+    base: true
+  rules:
+    - {match: "哈哈|嘿嘿|嘻嘻", mood: playful}
+    - {match: "[？?]\\s*$", mood: tender}
+    - {match: "^.{40,}$", mood: deep}
+  aliases: {开心: playful, 俏皮: playful, 温柔: tender, 撒娇: tender, 生气: fierce}
+  maps:
+    volc-plan-tts:
+      tender: 用温柔宠溺的语气说话
+      playful: 用俏皮轻快的语气说话
+      fierce: 用带着责备和不满的语气说话
+      deep: 用低沉缓慢的语气说话
+    voice-skill: {tender: tender, playful: playful, fierce: fierce, deep: deep}
+    edge-direct:
+      tender: {rate: "+0%", pitch: "+5Hz"}
+      playful: {rate: "+20%", pitch: "+15Hz"}
+      fierce: {rate: "+15%", pitch: "+8Hz"}
+      deep: {rate: "-10%", pitch: "-10Hz"}
+providers:
+  voice-skill:
+    label: 默认克隆
+    tier: free
+    desc: 音色最像默认角色，整句合成，出音偏慢。
+    enabled: false
+    type: voice_skill
+    role: default
+    mood: default
+    provider: null
+    speed: 1.0
+    timeout_s: 8
+  edge-direct:
+    label: Edge 晓晓
+    tier: free
+    desc: 免费，首音较快，可选多个音色，断网不可用。
+    type: edge_tts
+    voice: zh-CN-XiaoxiaoNeural
+    speaker_labels:
+      zh-CN-XiaoxiaoNeural: 晓晓 · 女声（默认）
+      zh-CN-YunxiNeural: 云希 · 男声
+      zh-CN-YunyangNeural: 云扬 · 男声 · 新闻
+      zh-CN-XiaoyiNeural: 晓伊 · 女声 · 活泼
+    speakers:
+      zh-CN-XiaoxiaoNeural: zh-CN-XiaoxiaoNeural
+      zh-CN-YunxiNeural: zh-CN-YunxiNeural
+      zh-CN-YunyangNeural: zh-CN-YunyangNeural
+      zh-CN-XiaoyiNeural: zh-CN-XiaoyiNeural
+    timeout_s: 15
+  volc-plan-tts:
+    label: 火山 seed-tts
+    tier: paid
+    desc: 边合成边播，首音快，音色最自然，按套餐计费。
+    enabled: true
+    type: volc_plan_tts
+    stream: auto
+    stream_endpoint: wss://openspeech.bytedance.com/api/v3/plan/tts/unidirectional/stream
+    endpoint: https://openspeech.bytedance.com/api/v3/plan/tts/unidirectional
+    api_key: ${ARK_AGENTPLAN_API_KEY:-}
+    resource_id: seed-tts-2.0
+    speaker: ${VOLC_PLAN_TTS_SPEAKER:-zh_female_kefunvsheng_uranus_bigtts}
+    format: pcm
+    sample_rate: 24000
+    speech_rate: 0
+    loudness_rate: 0
+    post_process:
+      pitch: 0
+    additions:
+      disable_markdown_filter: true
+      max_length_to_filter_parenthesis: 0
+    timeout_s: 20
+    speaker_labels:
+      kefu: 客服女声 · 默认
+      vv: VV 女声
+      xiaohe: 小何女声
+      teacher: 英语教学女声
+    speakers:
+      kefu: zh_female_kefunvsheng_uranus_bigtts
+      vv: zh_female_vv_uranus_bigtts
+      xiaohe: zh_female_xiaohe_uranus_bigtts
+      teacher: zh_female_yingyujiaoxue_uranus_bigtts
+  fake:
+    type: fake
+  openai_speech:
+    enabled: false
+    type: openai_speech
+    base_url: https://api.openai.com/v1
+    api_key: ${OPENAI_API_KEY:-}
+    model: gpt-4o-mini-tts
+    default_speaker: alloy
+    response_format: mp3
+    timeout_s: 20
+  mimo_tts:
+    label: 小米 MiMo
+    desc: 不推荐，首音慢，偶尔无声。
+    enabled: true
+    type: mimo_tts
+    base_url: https://api.xiaomimimo.com/v1
+    api_key: ${MIMO_API_KEY:-}
+    model: mimo-v2.5-tts
+    default_speaker: 冰糖
+    style: 自然、亲切、像朋友聊天
+    format: mp3
+    speakers:
+      mimo_default: mimo_default
+      冰糖: 冰糖
+      茉莉: 茉莉
+      苏打: 苏打
+      白桦: 白桦
+      Mia: Mia
+      Chloe: Chloe
+      Milo: Milo
+      Dean: Dean
+    timeout_s: 100
+  paradee:
+    label: Paradee 本地
+    tier: local
+    desc: 本地 8MB 小模型，中英混读，离线不联网。
+    enabled: true
+    type: paradee
+    model_dir: ""                # 用户配置：本地模型目录
+    venv_python: ""              # 用户配置：venv python 路径
+    voice: zh
+    timeout_s: 20
+providers_extra: []
+hooks: {}
